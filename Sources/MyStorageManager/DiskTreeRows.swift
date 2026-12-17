@@ -22,7 +22,7 @@ struct DiskColumns: Equatable {
     var compact: Bool { width < 750 }
     var size: CGFloat { compare ? (compact ? 108 : 142) : (compact ? 65 : 85) }
     var share: CGFloat { compact ? 60 : 105 }
-    var change: CGFloat { compact ? 176 : 205 }
+    var change: CGFloat { compact ? 180 : 210 }
     var verdict: CGFloat { compact ? 66 : 87 }
     var name: CGFloat { max(157, width - size - share - change - verdict - 32) }
     var indent: CGFloat { compact ? 13 : 19 }
@@ -49,20 +49,20 @@ struct DiskDelta: View {
 private struct DiskRing: View {
     let delta: Int64
     let net: Int64?
+    let grossChange: Int64?
     var body: some View {
-        let fraction = DiskPeriod.contribution(delta, net: net)
+        let fraction = DiskPeriod.contribution(delta, net: net, grossChange: grossChange)
         HStack(spacing: 4) {
             ZStack {
                 Circle().stroke(.secondary.opacity(0.18), lineWidth: 1.8)
                 Circle().trim(from: 0, to: min(1, abs(fraction ?? 0)))
-                    .stroke((fraction ?? 0) < 0 ? Color.blue : DiskStyle.accent, lineWidth: 1.8)
+                    .stroke(DiskStyle.ink(delta), lineWidth: 1.8)
                     .rotationEffect(.degrees(-90))
             }.frame(width: 11, height: 11)
-            Text(DiskPeriod.percent(fraction)).foregroundStyle(.secondary)
+            Text(DiskPeriod.netShare(fraction)).foregroundStyle(.secondary)
                 .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.65)
         }
-        .help(net.map { $0 == 0 ? "全盘净变化为零" :
-            "\(DiskPeriod.signed(delta)) ÷ 全盘净变化 \(DiskPeriod.signed($0))。负值表示抵消，父子目录不能相加。" } ?? "缺少可比快照")
+        .help(DiskPeriod.netShareHelp(delta: delta, net: net, grossChange: grossChange))
     }
 }
 
@@ -70,6 +70,7 @@ struct DiskRowContent: View, Equatable {
     let line: DiskLine
     let layout: DiskColumns
     let net: Int64?
+    let grossChange: Int64?
     let only: Bool
     let git: String?
     let watched: Bool
@@ -79,8 +80,8 @@ struct DiskRowContent: View, Equatable {
     var activate: (Bool) -> Void
 
     static func == (a: Self, b: Self) -> Bool {
-        a.line == b.line && a.layout == b.layout && a.net == b.net && a.only == b.only &&
-        a.git == b.git && a.watched == b.watched && a.locked == b.locked && a.selected == b.selected
+        a.line == b.line && a.layout == b.layout && a.net == b.net && a.grossChange == b.grossChange &&
+        a.only == b.only && a.git == b.git && a.watched == b.watched && a.locked == b.locked && a.selected == b.selected
     }
 
     private var row: DiskRow { line.row }
@@ -105,7 +106,8 @@ struct DiskRowContent: View, Equatable {
                 HStack(spacing: 4) {
                     DiskDelta(row: row).frame(maxWidth: .infinity, alignment: .leading)
                     if let d = row.delta, d != 0 {
-                        DiskRing(delta: d, net: net).frame(width: layout.compact ? 56 : 68, alignment: .leading)
+                        DiskRing(delta: d, net: net, grossChange: grossChange)
+                            .frame(width: layout.compact ? 60 : 72, alignment: .leading)
                     }
                 }.padding(.trailing, 6).frame(width: layout.change)
                 suggestion.frame(width: layout.verdict, alignment: .leading)

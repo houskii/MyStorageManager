@@ -6,6 +6,7 @@ struct InspectorView: View {
     @Environment(AppModel.self) private var model
     var selectedRows: [DiskRow]
     var period: DiskPeriod
+    var grossChange: Int64?
     var lines: [DiskLine]
     var locate: (String) -> Void
     var close: () -> Void
@@ -177,7 +178,8 @@ struct InspectorView: View {
         HStack {
             Text("全盘净变化 " + (period.net.map(DiskPeriod.signed) ?? "—"))
             Spacer()
-            Text("占比 " + DiskPeriod.percent(DiskPeriod.contribution(row.delta, net: period.net)))
+            Text("净占比 " + DiskPeriod.netShare(DiskPeriod.contribution(row.delta, net: period.net, grossChange: grossChange)))
+                .help(DiskPeriod.netShareHelp(delta: row.delta, net: period.net, grossChange: grossChange))
         }.font(.system(size: 11)).foregroundStyle(.secondary)
         if row.hiddenSkipped > 0 { Text("变化已扣除跳过的 \(Format.bytes(row.hiddenSkipped))").font(.caption) }
         if row.removed {

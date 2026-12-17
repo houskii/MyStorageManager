@@ -558,6 +558,7 @@ struct DiskView: View {
         let selection = model.diskSelection
         let selected = lines.compactMap { selection.contains($0.id) ? $0.row : nil }
         let currentPeriod = period
+        let grossChange = tree.rootGrossChange
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ScrollView(.horizontal, showsIndicators: true) {
@@ -569,7 +570,7 @@ struct DiskView: View {
                                 LazyVStack(spacing: 0) {
                                     ForEach(lines) { line in
                                         VStack(spacing: 0) {
-                                            DiskRowContent(line: line, layout: layout, net: currentPeriod.net, only: state.changesOnly,
+                                            DiskRowContent(line: line, layout: layout, net: currentPeriod.net, grossChange: grossChange, only: state.changesOnly,
                                                            git: model.gitMarks[line.id] ?? gitStatus(line.row), watched: watched.contains(line.id),
                                                            locked: model.isLocked(line.id), selected: selection.contains(line.id)) { name in
                                                 activate(line, name: name)
@@ -609,7 +610,7 @@ struct DiskView: View {
                 }.frame(maxWidth: .infinity)
                 if state.showInspector {
                     Divider()
-                    InspectorView(selectedRows: selected, period: currentPeriod, lines: lines,
+                    InspectorView(selectedRows: selected, period: currentPeriod, grossChange: grossChange, lines: lines,
                                   locate: { scrollTarget = $0 }, close: { state.showInspector = false })
                         .frame(width: panel)
                 }
@@ -661,13 +662,13 @@ struct DiskView: View {
                 Menu {
                     Button("变化量 · 增长优先") { model.diskSortOrder = [.init(.delta, order: .reverse)] }
                     Button("变化量 · 减少优先") { model.diskSortOrder = [.init(.delta)] }
-                    Button("全盘占比 · 同向优先") { model.diskSortOrder = [.init(.contribution, order: .reverse)] }
-                    Button("全盘占比 · 反向优先") { model.diskSortOrder = [.init(.contribution)] }
+                    Button("净占比 · 同向优先") { model.diskSortOrder = [.init(.contribution, order: .reverse)] }
+                    Button("净占比 · 反向优先") { model.diskSortOrder = [.init(.contribution)] }
                 } label: { Image(systemName: "arrow.up.arrow.down") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("变化排序方式")
                 Spacer(minLength: 0)
-                Text("增量").frame(width: layout.compact ? 62 : 74, alignment: .leading)
-                    .help("圆环表示该项变化占同期全盘净变化的比例")
+                Text("净占比").frame(width: layout.compact ? 64 : 76, alignment: .leading)
+                    .help("该项变化占同期全盘净变化幅度的比例，符号与颜色跟随该项涨跌。超过 100% 截断显示，全盘涨跌几乎抵消时显示横线。")
             }.frame(width: layout.change).disabled(period.from == nil)
             column("建议", .verdict).frame(width: layout.verdict, alignment: .leading)
         }
