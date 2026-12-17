@@ -126,6 +126,7 @@ public struct CleanupExecutor {
                 let outcome = GitActions(engine: engine).execute(operation, mode: mode) { phase in
                     report(0, phase)
                 }
+                record.type = "dir"
                 record.action = outcome.action
                 record.bytesBefore = outcome.bytesBefore
                 record.bytesAfter = outcome.bytesAfter
@@ -146,15 +147,22 @@ public struct CleanupExecutor {
         }
 
         var sessionAfter: ScanSession?
-        if rescanAfter, let root = affectedRoot {
+        if rescanAfter, let root = affectedRoot, (try? engine.sessions.pendingCalibration(root: root.path)) == nil {
             progress?(CleanupProgress(
                 index: plan.items.count, total: plan.items.count, title: "更新缓存", phase: "更新缓存",
                 filesDone: 0, filesTotal: 0, bytesDone: min(completedBytes, bytesTotal), bytesTotal: bytesTotal
             ))
             let started = Date()
+            // 沿用清理前实际建立的索引范围。用户可能刚改过设置，尚未重扫。
+            var options = ScanOptions()
+            if let sessionBefore, let coverage = try? engine.sessions.coverage(of: sessionBefore) {
+                options.fullIndexPaths = Set(coverage.fullIndexPaths)
+                options.bigFileThreshold = coverage.fileMinBytes
+            }
             sessionAfter = try? engine.sessions.record(
                 root: root.path, nodeID: root.node, cache: engine.cache, startedAt: started, mode: .incremental,
-                directoriesRead: 0, note: "清理后快照（直接用删除结果更新缓存）", minBytes: engine.config.snapshotMinBytes
+                directoriesRead: 0, note: "清理后快照（直接用删除结果更新缓存）", minBytes: engine.config.snapshotMinBytes,
+                options: options, volumeUUID: root.fseventsUUID
             )
         }
         let volumeAfter = VolumeInfo.of(PathUtil.home).free
@@ -220,6 +228,7 @@ public struct CleanupExecutor {
             action: (item.alwaysDelete ? DeletionMode.delete : mode).rawValue, bytesBefore: 0, bytesAfter: 0,
             status: .skipped, message: nil, detail: nil
         )
+        record.type = FileStat.lstat(path).map { $0.isDirectory && !$0.isSymlink ? "dir" : "file" }
         if let hit = protected.protectingPath(for: path) {
             record.message = "受保护：\(PathUtil.display(hit))"
             return (record, [])
@@ -286,6 +295,7 @@ public struct CleanupExecutor {
             action: (item.alwaysDelete ? DeletionMode.delete : mode).rawValue, bytesBefore: 0, bytesAfter: 0,
             status: .skipped, message: nil, detail: nil
         )
+        record.type = "dir"
         let children = Array(Set(rawChildren.map(PathUtil.normalize))).sorted()
         guard !children.isEmpty else {
             record.message = "没有要清理的子项"

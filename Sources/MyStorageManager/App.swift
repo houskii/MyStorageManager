@@ -12,12 +12,15 @@ struct MyStorageManagerApp: App {
         WindowGroup("MyStorageManager") {
             RootView()
                 .environment(model)
-                .frame(minWidth: 1000, minHeight: 640)
+                .frame(minWidth: 1080, minHeight: 650)
         }
-        .defaultSize(width: 1320, height: 860)
+        .defaultSize(width: 1420, height: 870)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { Updates.shared.check() }.disabled(Updates.shared.updater == nil)
+            }
             CommandMenu("扫描") {
                 Button("增量刷新") { model.scan() }.keyboardShortcut("r")
                 Button("全量重扫") { model.scan(full: true) }.keyboardShortcut("r", modifiers: [.command, .shift])
@@ -45,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run 启动时没有 bundle，需要手动设成常规 App 才会出现在 Dock 并拿到焦点。
+        _ = Updates.shared
         NSApp.setActivationPolicy(.regular)
         // 开发截图时用 MSM_APPEARANCE=light / dark 固定外观，检查深浅色下的对比度。
         switch ProcessInfo.processInfo.environment["MSM_APPEARANCE"] {
@@ -77,28 +81,25 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(spacing: 0) {
-            topbar
+        HStack(spacing: 0) {
+            WorkspaceSidebar()
             Divider()
-            Group {
-                if let error = model.startupError {
-                    EmptyState(symbol: "exclamationmark.triangle", title: "无法打开本地数据库", message: error)
-                } else {
-                    switch model.page {
-                    case .disk: DiskView()
-                    case .diff: SnapshotDiffView()
-                    case .git: GitView()
-                    case .history: HistoryView()
-                    case .settings: SettingsView()
+            if let error = model.startupError {
+                EmptyState(symbol: "exclamationmark.triangle", title: "无法打开本地数据库", message: error)
+            } else {
+                ZStack {
+                    // 保留树的滚动位置和展开状态。其他页面按需加载，避免隐藏的表单覆盖新设置。
+                    DiskView()
+                        .opacity(onDisk ? 1 : 0)
+                        .disabled(!onDisk).allowsHitTesting(onDisk).accessibilityHidden(!onDisk)
+                    if !onDisk {
+                        destination.frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(WorkspaceStyle.canvas)
                     }
-                }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .sheet(item: Binding(get: { model.cleanupScope.map(ScopeBox.init) }, set: { model.cleanupScope = $0?.scope })) { box in
-            CleanupView(scope: box.scope)
-                .frame(minWidth: 860, idealWidth: 980, minHeight: 600, idealHeight: 760)
-        }
+        .tint(WorkspaceStyle.accent)
         .onAppear {
             AppDelegate.sideButtonHandler = { forward in
                 if forward {
@@ -108,44 +109,37 @@ struct RootView: View {
                 }
             }
         }
+        .task {
+            while !Task.isCancelled {
+                model.checkSchedule()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // 用户可能刚在系统设置里勾完权限：回到前台立刻更新状态，不用等下一次扫描。
             model.refreshFullDiskAccess()
         }
     }
 
-    private var topbar: some View {
-        HStack(spacing: 16) {
-            Picker("页面", selection: Binding(
-                get: { model.page },
-                set: { model.page = $0 }
-            )) {
-                ForEach(Page.allCases) { page in
-                    Text(page.title).tag(page)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
+    private var onDisk: Bool { model.page == .disk || model.page == .diff }
 
-            Spacer(minLength: 12)
-
-            HStack(spacing: 8) {
-                DiskBar(volume: model.volume)
-                    .frame(width: 120, height: 6)
-                Text("可用 \(Format.bytes(model.volume.free)) / \(Format.bytes(model.volume.total))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+    @ViewBuilder private var destination: some View {
+        switch model.page {
+        case .disk, .diff: EmptyView()
+        case .git: GitView()
+        case .history: HistoryView()
+        case .profiles: ProfilesView()
+        case .cleanup: CleanupView(scope: model.cleanupScope ?? model.primaryRoot ?? "/").id(model.cleanupScope)
+        case .watch: WatchPage()
+        case .cli: CLIPage()
+        case .storage: StoragePage()
+        case .agent: AgentPage()
+        case .patrol: PatrolEditor(preferences: model.config.patrol)
+        case .settings:
+            VStack(spacing: 0) {
+                WorkspaceHeader(.settings) { Button("扫描与快照") { model.navigate(page: .storage) } }
+                SettingsView()
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.bar)
     }
-}
-
-struct ScopeBox: Identifiable {
-    var scope: String
-    var id: String { scope }
 }

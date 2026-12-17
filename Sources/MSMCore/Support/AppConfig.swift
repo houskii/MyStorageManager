@@ -129,6 +129,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var scanRoots: [String] = ["/"]
     /// 额外跳过的目录（绝对路径或 ~ 开头）。
     public var skipPaths: [String] = []
+    /// 逐文件记录元数据的目录，默认仅记录大文件。
+    public var fullIndexPaths: [String] = []
     /// 没有完全磁盘访问权限时跳过这些目录，避免触发系统隐私弹窗。
     public var privacySkipPaths: [String] = [
         "~/Desktop", "~/Documents", "~/Downloads", "~/Pictures/Photos Library.photoslibrary",
@@ -139,6 +141,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     /// 命中即不会被清理。
     public var protectedPaths: [String] = []
     public var deletionMode: DeletionMode = .trash
+    /// 仅用于筛选可选规则。选择类型本身不授予清理权限。
+    public var developerProfiles: [DeveloperProfile] = []
     public var ruleOverrides: [String: RuleOverride] = [:]
     public var customRules: [CleanupRule] = []
     /// 快照中记录的最小目录大小。
@@ -149,6 +153,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var gitSearchRoots: [String] = []
     /// 超大目录（读一次超过 2 秒或 5 万个条目）在增量扫描中的最短刷新间隔。
     public var slowDirRefreshHours: Int = 6
+    public var patrol = PatrolPreferences()
     public var ai: AIConfig = AIConfig()
 
     public init() {}
@@ -160,15 +165,19 @@ public struct AppConfig: Codable, Equatable, Sendable {
         // 旧版本的默认扫描根是主目录；只有恰好是 ["~"] 时才迁移，用户手动设过的其他值保持不变。
         if scanRoots == ["~"] { scanRoots = ["/"] }
         skipPaths = try container.decodeIfPresent([String].self, forKey: .skipPaths) ?? defaults.skipPaths
+        fullIndexPaths = try container.decodeIfPresent([String].self, forKey: .fullIndexPaths) ?? defaults.fullIndexPaths
         privacySkipPaths = try container.decodeIfPresent([String].self, forKey: .privacySkipPaths) ?? defaults.privacySkipPaths
         protectedPaths = try container.decodeIfPresent([String].self, forKey: .protectedPaths) ?? defaults.protectedPaths
         deletionMode = try container.decodeIfPresent(DeletionMode.self, forKey: .deletionMode) ?? defaults.deletionMode
+        let profiles = try container.decodeIfPresent([String].self, forKey: .developerProfiles) ?? []
+        developerProfiles = DeveloperProfile.allCases.filter { profiles.contains($0.rawValue) }
         ruleOverrides = try container.decodeIfPresent([String: RuleOverride].self, forKey: .ruleOverrides) ?? defaults.ruleOverrides
         customRules = try container.decodeIfPresent([CleanupRule].self, forKey: .customRules) ?? defaults.customRules
         snapshotMinBytes = try container.decodeIfPresent(Int64.self, forKey: .snapshotMinBytes) ?? defaults.snapshotMinBytes
         reportMinDeltaBytes = try container.decodeIfPresent(Int64.self, forKey: .reportMinDeltaBytes) ?? defaults.reportMinDeltaBytes
         gitSearchRoots = try container.decodeIfPresent([String].self, forKey: .gitSearchRoots) ?? defaults.gitSearchRoots
         slowDirRefreshHours = try container.decodeIfPresent(Int.self, forKey: .slowDirRefreshHours) ?? defaults.slowDirRefreshHours
+        patrol = try container.decodeIfPresent(PatrolPreferences.self, forKey: .patrol) ?? defaults.patrol
         ai = try container.decodeIfPresent(AIConfig.self, forKey: .ai) ?? defaults.ai
     }
 

@@ -1,0 +1,149 @@
+import Foundation
+@testable import MSMCore
+import Testing
+
+@Suite(.serialized) struct ScanV9Tests {
+    @Test func eventReductionUsesBoundariesAndPreservesGaps() {
+        let reduced = FSEventsHistory.reduce([
+            .init(path: "/r/a/b", flags: 0), .init(path: "/r//a/", flags: 0),
+            .init(path: "/r/a", flags: 2), .init(path: "/r/ab", flags: 0),
+            .init(path: "", flags: 16)
+        ], under: ["/r"])
+        #expect(!reduced.requiresFullRescan)
+        #expect(reduced.eventCount == 4)
+        #expect(Set(reduced.changes.map(\.path)) == ["/r/a", "/r/ab"])
+        #expect(reduced.changes.contains { $0.path == "/r/a" && $0.dropped && $0.recursive })
+        for flags: UInt32 in [1, 2, 4, 8, 32, 16 | 4] {
+            #expect(FSEventsHistory.reduce([.init(path: "/r", flags: flags)], under: ["/r"]).requiresFullRescan)
+        }
+    }
+
+    @Test func versionsSurviveRebaseAndDeletion() throws {
+        let f = try Fixture(), e = try f.engine(), root = f.path("tree")
+        let path = try f.write("tree/a/b/c/d/data", bytes: 2_000_000)
+        let first = try #require(try e.scanner.scan(path: root).session)
+        let old = try #require(try e.sessions.fileEntries(of: first.id)[path])
+        #expect(old.depth == 5)
+        #expect(old.files == 1)
+        let same = try #require(try e.scanner.scan(path: root, forceFull: true).session)
+        #expect(try e.store.db.scalarInt("SELECT count(*) FROM snapshot_version WHERE kind = 1") == 1)
+        try f.append("tree/a/b/c/d/data", bytes: 2_000_000)
+        let larger = try #require(try e.scanner.scan(path: root, forceFull: true).session)
+        try FileManager.default.removeItem(atPath: path)
+        let gone = try #require(try e.scanner.scan(path: root, forceFull: true).session)
+        #expect(try e.sessions.fileEntries(of: gone.id).isEmpty)
+        #expect(try e.sessions.fileEntries(of: first.id)[path] == old)
+        #expect(try e.sessions.history(of: path).count == 3)
+        try e.sessions.delete(sessionID: first.id)
+        #expect(try e.sessions.fileEntries(of: same.id)[path] == old)
+        try e.sessions.delete(sessionID: larger.id)
+        #expect(try e.sessions.fileEntries(of: gone.id).isEmpty)
+        try e.sessions.delete(sessionID: gone.id)
+        let again = try #require(try e.scanner.scan(path: root, forceFull: true).session)
+        #expect(try e.sessions.fileEntries(of: again.id).isEmpty)
+        #expect(try e.sessions.fileEntries(of: same.id)[path] == old)
+    }
+
+    @Test func completeIndexOnlyInSelectedDirectory() throws {
+        let f = try Fixture(), e = try f.engine(), root = f.path("tree")
+        let path = try f.write("tree/a/b/tiny", bytes: 40)
+        try f.write("tree/ab/tiny", bytes: 20)
+        let one = try #require(try e.scanner.scan(path: root).session)
+        try e.updateConfig { $0.fullIndexPaths = [f.path("tree/a")] }
+        let two = try #require(try e.scanner.scan(path: root).session)
+        #expect(try e.sessions.fileEntries(of: one.id).isEmpty)
+        #expect(try e.sessions.fileEntries(of: two.id).keys.sorted() == [path])
+        #expect(try e.sessions.entries(of: two.id)[f.path("tree/a/b")] != nil)
+        #expect(try e.sessions.coverage(of: two.id)?.fullIndexPaths == [f.path("tree/a")])
+        let sizes = try e.sessions.storageUsage()
+        for name in ["目录与大文件缓存", "快照数据", "共享路径与索引", "清理记录"] {
+            #expect((sizes[name] ?? 0) > 0)
+        }
+        let db = e.store.db
+        let main = try #require(try db.scalarInt("SELECT page_size * page_count FROM pragma_page_size, pragma_page_count"))
+        #expect(sizes.values.reduce(0, +) == main + (sizes["写入日志"] ?? 0))
+    }
+
+    @Test func droppedRootKeepsOldDataUntilReplaySucceeds() throws {
+        let f = try Fixture(), e = try f.engine(), root = f.path("tree")
+        try f.write("tree/a/file", bytes: 20)
+        try f.write("tree/b/file", bytes: 20)
+        let original = try e.scanner.scan(path: root)
+        let cursor = try e.cache.roots().first
+        try f.write("tree/a/changed", bytes: 1_500_000)
+        e.scanner.readHistory = { _, _, _ in .init(changes: [], requiresFullRescan: true, eventCount: 1) }
+        #expect(throws: MSMError.self) { try e.scanner.scan(path: root) }
+        #expect(try e.sessions.pendingCalibration(root: root) != nil)
+        #expect(throws: MSMError.self) { try e.scanner.scan(path: root) }
+        #expect(try e.cache.roots().first == cursor)
+        #expect(try e.sessions.latest(root: root)?.id == original.session?.id)
+        var cancel = false
+        #expect(throws: ScanCancelled.self) {
+            try e.scanner.scan(path: root, progress: { if $0.phase == "分批校准" && $0.step == 2 { cancel = true } },
+                               isCancelled: { cancel })
+        }
+        #expect(try e.cache.node(path: root)?.totalBytes == original.totalBytes)
+        let late = try f.write("tree/a/late", bytes: 1_300_000)
+        let resumed = try f.engine()
+        resumed.scanner.readHistory = { _, _, _ in
+            .init(changes: [.init(path: f.path("tree/a"), recursive: false)], requiresFullRescan: false, eventCount: 1)
+        }
+        var batches = 0
+        let result = try resumed.scanner.scan(path: root) { if $0.phase == "分批校准" { batches += 1 } }
+        #expect(batches == 1)
+        #expect(result.mode == .full)
+        #expect(result.totalBytes == TreeScanner.measure(root)?.bytes)
+        #expect(try resumed.sessions.pendingCalibration(root: root) == nil)
+        let session = try #require(result.session)
+        #expect(try resumed.sessions.fileEntries(of: session.id)[late] != nil)
+        #expect(try resumed.sessions.sessions(root: root).count == 2)
+    }
+
+    @Test func failedSnapshotRollsBackCursorAndCache() throws {
+        let f = try Fixture(), e = try f.engine(), root = f.path("tree")
+        try f.write("tree/a/file", bytes: 20)
+        let original = try e.scanner.scan(path: root)
+        let cursor = try e.cache.roots().first
+        try f.write("tree/a/changed", bytes: 1_500_000)
+        e.scanner.readHistory = { _, _, _ in
+            .init(changes: [.init(path: f.path("tree/a"), recursive: true, dropped: true),
+                            .init(path: f.path("tree/a/file"), recursive: false)], requiresFullRescan: false, eventCount: 2)
+        }
+        try e.store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON snapshot_index BEGIN SELECT RAISE(ABORT,'failure'); END")
+        #expect(throws: SQLiteError.self) { try e.scanner.scan(path: root) }
+        #expect(try e.cache.roots().first == cursor)
+        #expect(try e.cache.node(path: root)?.totalBytes == original.totalBytes)
+        #expect(try e.sessions.sessions(root: root).count == 1)
+        try e.store.db.execute("DROP TRIGGER fail")
+        let retried = try e.scanner.scan(path: root)
+        #expect(retried.changedDirectories == 1)
+        #expect(retried.recursiveScans == 1)
+        #expect(retried.totalBytes == TreeScanner.measure(root)?.bytes)
+    }
+
+    @Test func deferredWorkKeepsCursorAndBlocksAnotherWriter() throws {
+        let f = try Fixture(), e = try f.engine(), other = try f.engine()
+        let root = f.path("tree"), child = f.path("tree/a")
+        try f.write("tree/a/seed", bytes: 32)
+        _ = try e.scanner.scan(path: root)
+        let cursor = try e.cache.roots().first
+        try e.cache.markSlowDirectory(child, entries: 60_000, seconds: 3)
+        try f.write("tree/a/new", bytes: 1_200_000)
+        var locked = false
+        e.scanner.readHistory = { _, _, _ in
+            do { _ = try other.scanner.scan(path: root) }
+            catch { locked = error.localizedDescription.contains("已有扫描") }
+            return .init(changes: [.init(path: child, recursive: false)], requiresFullRescan: false, eventCount: 1)
+        }
+        let delayed = try e.scanner.scan(path: root)
+        #expect(locked)
+        #expect(delayed.deferred == [child])
+        #expect(delayed.session == nil)
+        #expect(try e.cache.roots().first == cursor)
+        e.scanner.readHistory = { _, _, _ in .init(changes: [], requiresFullRescan: false, eventCount: 0) }
+        try e.store.db.run("UPDATE slow_dir SET read_at = 0")
+        let caughtUp = try e.scanner.scan(path: root)
+        #expect(caughtUp.session != nil)
+        #expect(caughtUp.totalBytes == TreeScanner.measure(root)?.bytes)
+    }
+}

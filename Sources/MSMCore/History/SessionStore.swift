@@ -13,6 +13,7 @@ public struct ScanSession: Codable, Identifiable, Hashable, Sendable {
     public var directoriesRead: Int64
     public var note: String?
 
+    public var scheduled: Bool { note?.hasPrefix("定时扫描 · ") == true }
     public var volumeUsed: Int64 { volumeTotal - volumeFree }
 }
 
@@ -34,11 +35,15 @@ public struct SnapshotEntry: Codable, Hashable, Sendable {
 }
 
 /// 扫描快照：每次扫描后按“浅层全记 + 深层只记大目录”的规则落一份路径大小表，
-/// 路径字符串去重存在 spath 表里，单次快照只占几百 KB。
+/// 路径去重存在 spath 表中，目录和文件共用按路径变化的版本记录。
 public final class SessionStore: @unchecked Sendable {
     let db: SQLiteDatabase
+    let databasePath: String
 
-    public init(store: Store) { db = store.db }
+    public init(store: Store) {
+        db = store.db
+        databasePath = store.paths.database
+    }
 
     private static let columns = "id, root, started_at, finished_at, mode, volume_total, volume_free, total_bytes, total_files, dirs_read, note"
 
@@ -53,10 +58,13 @@ public final class SessionStore: @unchecked Sendable {
 
     func record(
         root: String, nodeID: Int64, cache: TreeCache, startedAt: Date, mode: ScanMode,
-        directoriesRead: Int64, note: String?, minBytes: Int64
+        directoriesRead: Int64, note: String?, minBytes: Int64, options: ScanOptions = ScanOptions(), volumeUUID: String? = nil
     ) throws -> ScanSession {
         let volume = VolumeInfo.of(root)
-        return try db.transaction {
+        return try db.scanWrite {
+            guard try pendingCalibration(root: root) == nil,
+                  try !cache.pendingSlowDirectories().contains(where: { PathUtil.isSameOrAncestor(root, of: $0.path) })
+            else { throw MSMError("仍有待校准目录，保留上次有效快照") }
             guard let rootNode = try cache.node(id: nodeID) else { throw MSMError("缓存中找不到 \(root)") }
             let finished = Date()
             try db.run("""
@@ -65,51 +73,11 @@ public final class SessionStore: @unchecked Sendable {
             """, [root, startedAt.timeIntervalSince1970, finished.timeIntervalSince1970, mode.rawValue, volume.total, volume.free,
                   rootNode.totalBytes, rootNode.totalFiles, directoriesRead, note])
             let sessionID = db.lastInsertRowID
-            let pathStatement = try db.cached("INSERT INTO spath(path) VALUES(?) ON CONFLICT(path) DO UPDATE SET path = excluded.path RETURNING id")
-            let entryStatement = try db.cached("INSERT OR REPLACE INTO snapshot(session, path, depth, bytes, files, flags) VALUES(?, ?, ?, ?, ?, ?)")
-            let shallowMinBytes: Int64 = 1_000_000
-
-            var queue: [(CachedNode, String, Int)] = [(rootNode, root, 0)]
-            while let (node, path, depth) = queue.popLast() {
-                try pathStatement.bind([path])
-                guard try pathStatement.step() else { continue }
-                let pathID = pathStatement.int64(0)
-                while try pathStatement.step() {}
-                let skipped = node.nodeFlags.contains(.skipped) && !node.nodeFlags.contains(.mountPoint) && path != "/System/Volumes"
-                try entryStatement.run([sessionID, pathID, depth, node.totalBytes, node.totalFiles, skipped ? NodeFlags.skipped.rawValue : 0])
-                for child in try cache.children(of: node.id) {
-                    let childPath = PathUtil.join(path, child.name)
-                    // 跳过的目录不管大小都留一行，并且不再往下展开。后面的子项可能更小，
-                    // 所以不能像普通节点那样一遇到小于阈值的就 break。
-                    if child.nodeFlags.contains(.skipped), !child.nodeFlags.contains(.mountPoint), childPath != "/System/Volumes" {
-                        try pathStatement.bind([childPath])
-                        if try pathStatement.step() {
-                            let childPathID = pathStatement.int64(0)
-                            while try pathStatement.step() {}
-                            try entryStatement.run([
-                                sessionID, childPathID, depth + 1, child.totalBytes, child.totalFiles, NodeFlags.skipped.rawValue
-                            ])
-                        }
-                        continue
-                    }
-                    let limit = depth + 1 <= 2 ? shallowMinBytes : minBytes
-                    guard child.totalBytes >= limit else { continue }
-                    queue.append((child, childPath, depth + 1))
-                }
-            }
-            // 中间目录可能因为小于快照阈值没有被收进快照，它下面的跳过目录仍要单独补上。
-            for skipped in (try? cache.flaggedNodes(.skipped, under: root)) ?? [] {
-                guard skipped.path != "/System/Volumes", !skipped.node.nodeFlags.contains(.mountPoint) else { continue }
-                try pathStatement.bind([skipped.path])
-                guard try pathStatement.step() else { continue }
-                let pathID = pathStatement.int64(0)
-                while try pathStatement.step() {}
-                let depth = skipped.path == root ? 0 : PathUtil.components(of: skipped.path, under: root)?.count ?? 0
-                try entryStatement.run([
-                    sessionID, pathID, depth, skipped.node.totalBytes, skipped.node.totalFiles, NodeFlags.skipped.rawValue
-                ])
-            }
-            return try session(id: sessionID)!
+            try writeVersions(session: sessionID, root: root, nodeID: nodeID, cache: cache, minBytes: minBytes,
+                              fileMin: options.bigFileThreshold, fullPaths: options.fullIndexPaths.sorted(), uuid: volumeUUID)
+            try db.run("UPDATE session SET finished_at = ? WHERE id = ?", [Date().timeIntervalSince1970, sessionID])
+            guard let recorded = try session(id: sessionID) else { throw MSMError("快照写入失败") }
+            return recorded
         }
     }
 
@@ -150,7 +118,7 @@ public final class SessionStore: @unchecked Sendable {
     }
 
     public func entries(of sessionID: Int64) throws -> [String: SnapshotEntry] {
-        var result: [String: SnapshotEntry] = [:]
+        var result = try versionEntries(sessionID, files: false)
         try db.query("""
         SELECT p.path, s.depth, s.bytes, s.files, s.flags FROM snapshot s JOIN spath p ON p.id = s.path WHERE s.session = ?
         """, [sessionID]) { s in
@@ -168,8 +136,14 @@ public final class SessionStore: @unchecked Sendable {
         var result: [(ScanSession, Int64)] = []
         try db.query("""
         SELECT \(Self.columns.split(separator: ",").map { "x." + $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ", ")), s.bytes
-        FROM snapshot s JOIN spath p ON p.id = s.path JOIN session x ON x.id = s.session
-        WHERE p.path = ? ORDER BY x.finished_at DESC LIMIT ?
+        FROM (
+          SELECT s.session, s.bytes FROM snapshot s JOIN spath p ON p.id = s.path WHERE p.path = ?1
+          UNION ALL
+          SELECT i.session, v.bytes FROM spath p JOIN snapshot_version v ON v.path = p.id
+          JOIN snapshot_index i ON i.root = v.root AND i.session >= v.first AND (v.stop IS NULL OR i.session < v.stop)
+          WHERE p.path = ?1
+        ) s JOIN session x ON x.id = s.session
+        ORDER BY x.finished_at DESC LIMIT ?2
         """, [path, limit]) { s in
             result.append((Self.read(s), s.int64(11)))
         }
@@ -179,6 +153,10 @@ public final class SessionStore: @unchecked Sendable {
     /// 快照保留：14 天内全留；14~180 天每天留最后一份；更早每周留一份。被清理记录引用的快照始终保留。
     @discardableResult
     public func prune(now: Date = Date()) throws -> Int {
+        try db.scanWrite { try pruneLocked(now: now) }
+    }
+
+    private func pruneLocked(now: Date) throws -> Int {
         var referenced = Set<Int64>()
         try db.query("SELECT session_before, session_after FROM cleanup_run") { s in
             if let a = s.optionalInt64(0) { referenced.insert(a) }
@@ -206,7 +184,8 @@ public final class SessionStore: @unchecked Sendable {
     }
 
     public func delete(sessionID: Int64) throws {
-        try db.transaction {
+        try db.scanWrite {
+            try rebaseVersions(removing: sessionID)
             try db.run("DELETE FROM snapshot WHERE session = ?", [sessionID])
             try db.run("DELETE FROM session WHERE id = ?", [sessionID])
         }

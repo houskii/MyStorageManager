@@ -1,20 +1,28 @@
 import AppKit
+import IOKit.ps
 import Foundation
 import MSMCore
 import Observation
 
 enum Page: String, CaseIterable, Identifiable {
-    case disk, diff, git, history, settings
+    case disk, diff, git, history, profiles, cleanup, watch, cli, storage, agent, patrol, settings
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .disk: "磁盘"
+        case .disk: "磁盘空间"
         case .diff: "快照对比"
         case .git: "Git 仓库"
-        case .history: "历史"
-        case .settings: "设置"
+        case .history: "历史与习惯"
+        case .profiles: "开发类型"
+        case .cleanup: "清理候选"
+        case .watch: "我的关注"
+        case .cli: "CLI 预览"
+        case .storage: "扫描与快照"
+        case .agent: "整盘分析"
+        case .patrol: "自定义巡检"
+        case .settings: "设置与更新"
         }
     }
 
@@ -24,6 +32,13 @@ enum Page: String, CaseIterable, Identifiable {
         case .diff: "arrow.left.arrow.right"
         case .git: "arrow.triangle.branch"
         case .history: "clock.arrow.circlepath"
+        case .profiles: "shippingbox"
+        case .cleanup: "paintbrush"
+        case .watch: "star"
+        case .cli: "terminal"
+        case .storage: "externaldrive.badge.timemachine"
+        case .agent: "sparkles"
+        case .patrol: "slider.horizontal.3"
         case .settings: "gearshape"
         }
     }
@@ -45,19 +60,12 @@ struct NavEntry: Equatable {
     }
 }
 
-/// 状态区「较上次」的基准：上一次扫描、1 天前、7 天前。
 enum BaselineChoice: String, CaseIterable, Identifiable {
-    case previous, day1, day7
+    case previous, day1, day3, day7, day14, day30
 
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .previous: "上一次扫描"
-        case .day1: "1 天前"
-        case .day7: "7 天前"
-        }
-    }
+    var days: Int? { Int(rawValue.dropFirst(3)) }
+    var title: String { days.map { "近 \($0) 天" } ?? "较上次" }
 }
 
 /// App 的全部状态。重活都在后台线程，结果回到主线程。
@@ -112,15 +120,9 @@ final class AppModel {
     var sessions: [ScanSession] = []
     var runs: [CleanupRunRecord] = []
     var latestSession: ScanSession?
-    var baselineChoice: BaselineChoice = .previous
+    var baselineChoice: BaselineChoice = .day7
     private(set) var baselineSession: ScanSession?
-    private(set) var baselineEntries: [String: SnapshotEntry] = [:]
     private(set) var baselineCandidates: [BaselineChoice: ScanSession] = [:]
-    private var baselineGeneration = 0
-    /// 当前缓存里因为权限没扫到的目录。磁盘页算增量时和基准快照里的跳过目录取并集。
-    private(set) var skippedPaths = Set<String>()
-    private(set) var skippedSizes: [String: Int64] = [:]
-
     /// 仓库内子项状态按目录缓存；一个目录只调用一次 git status。
     private(set) var gitEntryStatuses: [String: [String: GitEntryStatus]] = [:]
     private var gitStatusRequested = Set<String>()
@@ -128,9 +130,6 @@ final class AppModel {
     private var ignoreSourceRequested = Set<String>()
 
     var aiResults: [String: AIAnalysisResult] = [:]
-    /// 仍有效的「AI 建议删除」项 → 当前大小（取扫描缓存）。分析时记下的大小可能早已过时：
-    /// 已经清理过、或统计口径变了（例如 APFS 克隆不再重复计算）。分析之后已按路径清理过的不再列出。
-    var aiCurrentBytes: [String: Int64] = [:]
     var aiRunning: [String: Date] = [:]
     var aiErrors: [String: String] = [:]
 
@@ -189,13 +188,27 @@ final class AppModel {
                 }
             }
         }
-        // 常驻 dsh 在后台启动并握手；配置不是 ACP 时不做任何事。
-        if let engine, engine.config.ai.backend == .acp { engine.warmUpAI() }
+
     }
 
     var reader: TreeCache? { readerStore.map(TreeCache.init(store:)) ?? engine?.cache }
     var readerCleanups: CleanupStore? { readerStore.map(CleanupStore.init(store:)) ?? engine?.cleanups }
-    var config: AppConfig { engine?.config ?? AppConfig() }
+    private var configRevision = 0
+    var config: AppConfig {
+        _ = configRevision
+        return engine?.config ?? AppConfig()
+    }
+
+    var watched: [String] { config.patrol.watchedPaths }
+    func isWatched(_ path: String) -> Bool { watched.contains(path) }
+
+    func toggleWatch(_ path: String) {
+        var paths = watched
+        if paths.contains(path) { paths.removeAll { $0 == path } }
+        else if !path.contains("\n") { paths.append(path) }
+        updateConfig { $0.patrol.watch = paths.joined(separator: "\n") }
+    }
+
     var primaryRoot: String? {
         let paths = roots.map(\.path)
         return config.scanRoots.map(PathUtil.normalize).first { paths.contains($0) } ?? paths.min { $0.count < $1.count }
@@ -270,82 +283,14 @@ final class AppModel {
 
     /// 打开清理面板：默认范围是当前浏览的目录；指定规则时展开并定位到它。
     func openCleanup(scope: String? = nil, rule: String? = nil) {
-        if let rule { selectedRuleID = rule }
+        selectedRuleID = rule
+        navigate(page: .cleanup)
         cleanupScope = PathUtil.normalize(scope ?? (rule == nil ? browserPath : (primaryRoot ?? "/")))
-    }
-
-    struct Cleanable {
-        /// 「安全」规则的建议项：清理面板默认勾选。
-        var safeBytes: Int64 = 0
-        var safeItems = 0
-        /// 「需确认」规则的建议项：默认不勾。
-        var reviewBytes: Int64 = 0
-        var reviewItems = 0
-        var aiBytes: Int64 = 0
-        var aiItems = 0
-        /// 自定义清理项：默认不勾。
-        var customBytes: Int64 = 0
-        var customItems = 0
-        /// 官方命令类规则（brew cleanup 等）：释放量执行后才知道，不计入金额。
-        var commandRules = 0
-        var total: Int64 { safeBytes + reviewBytes }
-    }
-
-    /// 能按路径直接清理的规则评估（已启用、不含官方命令类）。命令类的“候选”只是执行前后测量的目录，
-    /// 它们的当前大小不等于能释放的空间，不能加进可清理金额。
-    var pathEvaluations: [RuleEvaluation] {
-        evaluations.filter { evaluation in
-            if case .command = evaluation.rule.target { return false }
-            return evaluation.rule.enabled
-        }
     }
 
     /// 文件夹在默认模式下的释放量：有 partial 就只清旧的，否则整个删。
     func defaultBytes(of folder: CleanupFolder) -> Int64 {
         folder.partialPaths.isEmpty ? folder.wholeBytes : folder.partialBytes
-    }
-
-    func aiFolders(under scope: String) -> [CleanupFolder] {
-        aiDeletionResults
-            .filter { PathUtil.isSameOrAncestor(scope, of: $0.path) }
-            .map { result in
-                CleanupFolder(
-                    path: result.path, ruleID: "ai.delete", ruleTitle: "AI 建议删除", risk: .safe,
-                    wholeBytes: aiCurrentBytes[result.path] ?? 0, allowWhole: true, note: result.reply.summary
-                )
-            }
-    }
-
-    /// 某个目录下按规则（已启用、非高风险）和 AI 建议可清理的量，口径与清理面板一致。
-    func cleanable(under scope: String) -> Cleanable {
-        var result = Cleanable()
-        for folder in ruleFolders where PathUtil.isSameOrAncestor(scope, of: folder.path) {
-            let bytes = defaultBytes(of: folder)
-            if folder.risk == .safe {
-                result.safeBytes += bytes
-                result.safeItems += 1
-            } else {
-                result.reviewBytes += bytes
-                result.reviewItems += 1
-            }
-        }
-        for folder in customFolders where PathUtil.isSameOrAncestor(scope, of: folder.path) {
-            result.customBytes += defaultBytes(of: folder)
-            result.customItems += 1
-        }
-        for folder in aiFolders(under: scope) {
-            result.aiBytes += folder.wholeBytes
-            result.aiItems += 1
-            result.safeBytes += folder.wholeBytes
-            result.safeItems += 1
-        }
-        for evaluation in evaluations where evaluation.rule.enabled {
-            guard case .command = evaluation.rule.target else { continue }
-            if evaluation.removable.contains(where: { PathUtil.isSameOrAncestor(scope, of: $0.path) }) {
-                result.commandRules += 1
-            }
-        }
-        return result
     }
 
     // MARK: - 仓库内状态
@@ -427,10 +372,8 @@ final class AppModel {
         aiResults = Dictionary(engine.ai.store.all().map { ($0.path, $0) }, uniquingKeysWith: { a, b in
             a.analyzedAt >= b.analyzedAt ? a : b
         })
-        reloadAIDeletion()
         if inventory == nil { inventory = engine.git.cachedInventory() }
         rebuildFolderCaches()
-        reloadSkippedPaths()
         reloadBaseline()
         reloadReport()
     }
@@ -456,91 +399,152 @@ final class AppModel {
         customRulePaths = Set(customRulesByPath.keys)
     }
 
-    /// 后台读一次缓存里的跳过目录；扫描结束或改配置后刷新。
-    func reloadSkippedPaths() {
-        guard let reader else {
-            skippedPaths = []
-            skippedSizes = [:]
-            return
-        }
-        Task.detached {
-            let entries = (try? reader.flaggedNodes(.skipped)) ?? []
-            var paths = Set<String>()
-            var sizes: [String: Int64] = [:]
-            for entry in entries {
-                guard entry.path != "/System/Volumes", !entry.node.nodeFlags.contains(.mountPoint) else { continue }
-                paths.insert(entry.path)
-                sizes[entry.path] = entry.node.totalBytes
-            }
-            let newPaths = paths
-            let newSizes = sizes
-            await MainActor.run {
-                self.skippedPaths = newPaths
-                self.skippedSizes = newSizes
-            }
-        }
-    }
-
-    /// 解析三种「较上次」基准，并只加载当前选中的那一份快照条目。
     func reloadBaseline() {
         guard let engine, let root = primaryRoot else {
             latestSession = nil
             baselineSession = nil
-            baselineEntries = [:]
             baselineCandidates = [:]
             return
         }
         let latest = try? engine.sessions.latest(root: root)
+        if diffState.toID == latestSession?.id, latestSession?.id != latest?.id {
+            diffState.toID = nil
+            diffState.fromID = nil
+        }
         latestSession = latest
         var candidates: [BaselineChoice: ScanSession] = [:]
         if let latest {
             candidates[.previous] = try? engine.sessions.previous(of: latest)
+            let calendar = Calendar.current
+            for option in BaselineChoice.allCases {
+                guard let days = option.days,
+                      let start = calendar.date(byAdding: .day, value: 1 - days, to: calendar.startOfDay(for: latest.finishedAt)) else { continue }
+                let dayStart = calendar.date(byAdding: .day, value: -1, to: start) ?? start
+                let daily = sessions.first { $0.root == root && $0.scheduled && $0.finishedAt >= dayStart && $0.finishedAt < start }
+                candidates[option] = daily ?? (try? engine.sessions.session(root: root, atOrBefore: start.addingTimeInterval(-0.001)))
+            }
         }
-        let now = Date()
-        candidates[.day1] = try? engine.sessions.session(root: root, atOrBefore: now.addingTimeInterval(-86_400))
-        candidates[.day7] = try? engine.sessions.session(root: root, atOrBefore: now.addingTimeInterval(-7 * 86_400))
+        if candidates[baselineChoice] == nil && candidates[.previous] != nil { baselineChoice = .previous }
         baselineCandidates = candidates
         let chosen = candidates[baselineChoice]
         baselineSession = chosen
-        baselineGeneration += 1
-        let generation = baselineGeneration
-        guard let chosen else {
-            baselineEntries = [:]
-            return
-        }
-        Task.detached {
-            let entries = (try? engine.sessions.entries(of: chosen.id)) ?? [:]
-            await MainActor.run {
-                guard generation == self.baselineGeneration else { return }
-                self.baselineEntries = entries
-            }
-        }
     }
 
     func setBaseline(_ choice: BaselineChoice) {
         guard baselineCandidates[choice] != nil else { return }
         baselineChoice = choice
+        diffState.toID = nil
+        diffState.fromID = nil
         reloadBaseline()
     }
 
-    var baselineLabel: String {
-        guard let session = baselineSession else { return baselineChoice.title }
-        return "\(baselineChoice.title)（\(Format.dateTime(session.finishedAt))）"
+    private var reportGeneration = 0
+    private var patrolGeneration = 0
+    private var pendingPatrol: Int64?
+    private var lastAttempt: Date?
+    var advice: DiskAdvice?
+    private var adviceKey: [Int64] = []
+    var patrolText = ""
+    var patrolBusy = false
+    var patrolError: String?
+
+    func checkSchedule() {
+        let prefs = config.patrol
+        guard !isScanning, !isCleaning, !patrolBusy, page != .cleanup,
+              prefs.due(lastAttempt: lastAttempt, lastScan: latestSession?.finishedAt) else { return }
+        if prefs.powerOnly != false {
+            guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+                  let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue(),
+                  source as String == kIOPSACPowerValue else { return }
+        }
+        if prefs.idleOnly != false {
+            let input: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDown, .scrollWheel, .rightMouseDown, .leftMouseDragged]
+            guard input.allSatisfy({ CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) >= 120 }) else { return }
+        }
+        lastAttempt = Date()
+        guard let root = config.scanRoots.first else { return }
+        scan(path: root, scheduled: true)
+    }
+
+    func askAgent() {
+        guard let advice, let engine, !patrolBusy else { return }
+        let prompt = advice.prompt
+        let client = AIClient(config: config.ai, workDirectory: engine.paths.aiWorkDirectory)
+        patrolBusy = true
+        patrolError = nil
+        let generation = patrolGeneration
+        Task {
+            defer {
+                patrolBusy = false
+                runPendingPatrol()
+            }
+            do {
+                let reply = try await client.complete(prompt)
+                if generation == patrolGeneration { patrolText = advice.resolve(reply) }
+            } catch {
+                if generation == patrolGeneration { patrolError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func runPendingPatrol() {
+        guard let pendingPatrol, advice?.session.id == pendingPatrol, !patrolBusy else { return }
+        self.pendingPatrol = nil
+        if config.patrol.autoAI { askAgent() }
+    }
+
+    private func resetPatrol() {
+        patrolGeneration += 1
+        advice = nil
+        adviceKey = []
+        patrolText = ""
+        patrolError = nil
+    }
+
+    private func refreshAdvice() {
+        guard let engine, let latestSession else { return }
+        let key = [latestSession.id, runs.first { !$0.isRunning }?.id ?? -1, Int64(runs.count)]
+        guard key != adviceKey else { return }
+        resetPatrol()
+        adviceKey = key
+        let token = patrolGeneration
+        Task.detached {
+            do {
+                let value = try DiskAdvice.read(root: latestSession.root, engine: engine)
+                await MainActor.run {
+                    guard token == self.patrolGeneration else { return }
+                    self.advice = value
+                    self.runPendingPatrol()
+                }
+            } catch {
+                await MainActor.run {
+                    guard token == self.patrolGeneration else { return }
+                    self.adviceKey = []
+                    self.patrolError = error.localizedDescription
+                }
+            }
+        }
     }
 
     func reloadReport() {
+        reportGeneration += 1
+        let generation = reportGeneration
         guard let engine else { return }
+        refreshAdvice()
+
         let evaluations = evaluations.isEmpty ? nil : evaluations
         let inventory = inventory
         Task.detached {
             do {
                 let report = try engine.reports.report(evaluations: evaluations, inventory: inventory)
                 await MainActor.run {
+                    guard generation == self.reportGeneration else { return }
                     self.report = report
                     self.reportError = nil
                 }
             } catch {
                 await MainActor.run {
+                    guard generation == self.reportGeneration else { return }
                     self.report = nil
                     self.reportError = error.localizedDescription
                 }
@@ -548,38 +552,19 @@ final class AppModel {
         }
     }
 
-    func compare(from: ScanSession, to: ScanSession) async -> ScanReport? {
-        guard let engine else { return nil }
-        let evaluations = evaluations
-        let inventory = inventory
-        return await Task.detached {
-            try? engine.reports.report(root: to.root, from: from, to: to, evaluations: evaluations.isEmpty ? nil : evaluations, inventory: inventory)
-        }.value
-    }
-
-    /// 读两份快照并在后台构建差异，切换 from / to 时不阻塞主线程。
-    func snapshotDiff(from: ScanSession, to: ScanSession, threshold: Int64) async -> SnapshotDiff? {
-        guard let engine else { return nil }
-        return await Task.detached {
-            let before = (try? engine.sessions.entries(of: from.id)) ?? [:]
-            let after = (try? engine.sessions.entries(of: to.id)) ?? [:]
-            return SnapshotDiff(before: before, after: after, root: to.root, threshold: threshold)
-        }.value
-    }
-
     // MARK: - 扫描
 
-    func scan(path: String? = nil, full: Bool = false) {
-        guard let engine, !isScanning else { return }
-        let target = PathUtil.normalize(path ?? primaryRoot ?? config.scanRoots.first ?? "/")
+    func scan(path: String? = nil, full: Bool = false, scheduled: Bool = false) {
+        guard let engine, !isScanning, !isCleaning else { return }
+        let target = PathUtil.normalize(path ?? config.scanRoots.first ?? primaryRoot ?? "/")
         isScanning = true
         cleanupResult = nil
         toast = nil
         scanPath = target
         scanProgress = ScanProgress(phase: "准备")
-        Task.detached {
+        Task.detached(priority: scheduled ? .utility : .userInitiated) {
             do {
-                let outcome = try engine.scanner.scan(path: target, forceFull: full) { progress in
+                let outcome = try engine.scanner.scan(path: target, forceFull: full, scheduled: scheduled) { progress in
                     Task { @MainActor in self.scanProgress = progress }
                 }
                 await MainActor.run {
@@ -587,12 +572,23 @@ final class AppModel {
                     self.isScanning = false
                     self.scanProgress = nil
                     self.toast = "\(PathUtil.display(target)) \(outcome.mode == .full ? "全量扫描" : "增量刷新")完成，用时 \(Format.duration(outcome.duration))"
+                    if scheduled { self.toast = nil }
+                    if !outcome.deferred.isEmpty { self.toast = "延后处理部分目录，仍显示上次有效快照" }
+                    let wasEmpty = self.roots.isEmpty
+                    if target == (self.primaryRoot ?? target) {
+                        self.resetPatrol()
+                        self.pendingPatrol = outcome.session?.id
+                    }
                     self.reloadLocal()
+                    if wasEmpty { self.browserPath = self.primaryRoot ?? target }
+                    self.evaluateRules()
                 }
             } catch {
                 await MainActor.run {
                     self.isScanning = false
                     self.scanProgress = nil
+                    self.resetPatrol()
+                    self.refreshAdvice()
                     self.toast = "扫描失败：\(error.localizedDescription)"
                 }
             }
@@ -601,14 +597,23 @@ final class AppModel {
 
     // MARK: - 规则
 
+    private var evaluateAgain = false
+
     func evaluateRules() {
-        guard let engine, !isEvaluating else { return }
+        guard let engine else { return }
+        if isEvaluating { evaluateAgain = true; return }
         isEvaluating = true
         Task.detached {
-            let result = engine.rules.evaluateAll(onlyEnabled: false) { title in
+            let result = engine.rules.evaluateAll(onlyEnabled: true) { title in
                 Task { @MainActor in self.evaluatingTitle = title }
             }
             await MainActor.run {
+                if self.evaluateAgain {
+                    self.evaluateAgain = false
+                    self.isEvaluating = false
+                    self.evaluateRules()
+                    return
+                }
                 self.evaluations = result
                 self.rebuildFolderCaches()
                 self.isEvaluating = false
@@ -639,6 +644,7 @@ final class AppModel {
         var override = engine.config.ruleOverrides[ruleID] ?? RuleOverride()
         change(&override)
         try? engine.updateConfig { $0.ruleOverrides[ruleID] = override }
+        configRevision += 1
         reevaluate(ruleID: ruleID)
     }
 
@@ -654,6 +660,7 @@ final class AppModel {
             category: .custom, risk: .review, summary: PathUtil.display(normalized), recovery: "用户手动加入的路径。",
             target: .paths([PathUtil.display(normalized)]), isCustom: true
         )
+        configRevision += 1
         try? engine.updateConfig { $0.customRules.append(rule) }
         rebuildFolderCaches()
         reevaluate(ruleID: rule.id)
@@ -678,6 +685,7 @@ final class AppModel {
 
     func removeCustomRule(_ id: String) {
         guard let engine else { return }
+        configRevision += 1
         try? engine.updateConfig { $0.customRules.removeAll { $0.id == id } }
         evaluations.removeAll { $0.rule.id == id }
         rebuildFolderCaches()
@@ -721,7 +729,6 @@ final class AppModel {
                 await MainActor.run {
                     self.aiRunning.removeValue(forKey: path)
                     self.aiResults[path] = result
-                    self.reloadAIDeletion()
                     self.toast = "AI 分析完成：\(result.reply.verdict.title)"
                 }
             } catch {
@@ -742,33 +749,14 @@ final class AppModel {
         engine?.restartAI()
     }
 
-    var aiDeletionResults: [AIAnalysisResult] {
-        aiResults.values
-            .filter { $0.reply.verdict == .delete && aiCurrentBytes[$0.path] != nil }
-            .sorted { $0.analyzedAt > $1.analyzedAt }
-    }
-
-    func reloadAIDeletion() {
-        guard let engine else { return }
-        let deletions = aiResults.values.filter { $0.reply.verdict == .delete }
-        guard !deletions.isEmpty else {
-            aiCurrentBytes = [:]
-            return
-        }
-        let cleaned = (try? engine.cleanups.successfulItems()) ?? []
-        var current: [String: Int64] = [:]
-        for result in deletions {
-            if cleaned.contains(where: { $0.item.path == result.path && $0.date > result.analyzedAt }) { continue }
-            guard let node = try? reader?.node(path: result.path) else { continue }
-            current[result.path] = node.totalBytes
-        }
-        aiCurrentBytes = current
-    }
-
     // MARK: - 清理
 
     func execute(_ plan: CleanupPlan, mode: DeletionMode) {
         guard engine != nil, !plan.items.isEmpty else { return }
+        guard !isScanning else {
+            toast = "扫描完成后再清理"
+            return
+        }
         if isCleaning {
             cleanupQueue.append((plan, mode))
             toast = "已加入清理队列，前面还有 \(cleanupQueue.count) 个任务"
@@ -824,7 +812,16 @@ final class AppModel {
     }
 
     func updateConfig(_ change: (inout AppConfig) -> Void) {
-        try? engine?.updateConfig(change)
+        let old = config.patrol
+        let rootsChangedFrom = config.scanRoots
+        do { try engine?.updateConfig(change) }
+        catch { toast = error.localizedDescription }
+        configRevision += 1
+        if config.scanRoots != rootsChangedFrom { reloadBaseline() }
+        if config.patrol != old {
+            resetPatrol()
+            reloadReport()
+        }
         rebuildFolderCaches()
     }
 

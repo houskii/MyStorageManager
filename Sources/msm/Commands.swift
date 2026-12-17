@@ -40,10 +40,10 @@ struct Commands {
 
     // MARK: - ls
 
-    func ls() throws {
+    func liveListing() throws {
         let path = PathUtil.normalize(target ?? "~")
         guard let node = try engine.cache.node(path: path) else {
-            throw MSMError("\(PathUtil.display(path)) 不在扫描缓存中，先运行 msm scan \(PathUtil.display(path))")
+            throw SnapshotQueryError.unavailable("\(PathUtil.display(path)) 不在扫描缓存中，先运行 msm scan \(PathUtil.display(path))")
         }
         let lineage = try engine.cache.lineage(of: node.id)
         let children = try engine.cache.children(of: node.id, limit: args.int("--top") ?? 30)
@@ -250,18 +250,24 @@ struct Commands {
         var override = engine.config.ruleOverrides[id] ?? RuleOverride()
         for pair in args.positional.dropFirst(3) {
             let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { throw MSMError("参数格式应为 key=value：\(pair)") }
+            guard parts.count == 2 else { throw SnapshotQueryError.invalid("参数格式应为 key=value：\(pair)") }
             let value = parts[1]
+            if ["keepReferenced", "enabled"].contains(parts[0]) {
+                guard ["true", "false"].contains(value) else { throw SnapshotQueryError.invalid("参数应为布尔值：\(pair)") }
+            } else if (Int(value) ?? -1) < 0 {
+                throw SnapshotQueryError.invalid("参数应为非负整数：\(pair)")
+            }
             switch parts[0] {
             case "keepLatest": override.keepLatest = Int(value)
             case "keepWithinDays": override.keepWithinDays = Int(value)
             case "keepReferenced": override.keepReferenced = value == "true"
             case "olderThanDays": override.olderThanDays = Int(value)
             case "enabled": override.enabled = value == "true"
-            default: throw MSMError("未知参数 \(parts[0])")
+            default: throw SnapshotQueryError.invalid("未知参数 \(parts[0])")
             }
         }
         try engine.updateConfig { $0.ruleOverrides[id] = override }
+        if args.json { return try Out.json(override) }
         Out.line("已更新 \(id)（写入 \(PathUtil.display(engine.paths.config))）")
         let evaluation = engine.rules.evaluate(engine.rules.rule(id: id)!)
         Out.line("现在可清理 \(Format.bytes(evaluation.reclaimableBytes))，保留 \(Format.bytes(evaluation.keptBytes))")
@@ -289,23 +295,30 @@ struct Commands {
             })
         }
         let mode: DeletionMode = args.has("--delete") ? .delete : (args.has("--trash") ? .trash : engine.config.deletionMode)
-        if args.json, args.has("--dry-run") { return try Out.json(plan) }
+        if args.json, args.has("--dry-run") || plan.items.isEmpty { return try Out.json(plan) }
         guard !plan.items.isEmpty else {
             Out.line("没有需要清理的项目。")
             return
         }
-        Out.line("■ 清理计划：\(plan.items.count) 项，预计 \(Format.bytes(plan.estimatedBytes))，方式：\(mode.title)")
-        for item in plan.items {
-            Out.line("  \(Out.pad(Format.bytes(item.estimatedBytes), 9, right: true))  [\(item.risk.title)] \(item.title)")
-            Out.line("             \(item.reason)")
-        }
-        if mode == .trash, plan.items.contains(where: { !$0.alwaysDelete }) {
-            Out.line("  注意：移入废纸篓不会立即释放空间，清空废纸篓后才释放；加 --delete 直接删除。")
+        if !args.json || !args.has("--yes") {
+            let show = args.json ? Out.error : Out.line
+            show("■ 清理计划：\(plan.items.count) 项，预计 \(Format.bytes(plan.estimatedBytes))，方式：\(mode.title)")
+            for item in plan.items {
+                show("  \(Out.pad(Format.bytes(item.estimatedBytes), 9, right: true))  [\(item.risk.title)] \(item.title)")
+                show("             \(item.reason)")
+            }
+            if mode == .trash, plan.items.contains(where: { !$0.alwaysDelete }) {
+                show("  注意：移入废纸篓不会立即释放空间，清空废纸篓后才释放；加 --delete 直接删除。")
+            }
         }
         if args.has("--dry-run") { return }
         guard Out.confirm("确认执行？", assumeYes: args.has("--yes")) else {
+            if args.json { return try Out.json(["cancelled": true]) }
             Out.line("已取消。")
             return
+        }
+        if !ruleIDs.isEmpty, !engine.rules.isCurrent(plan) {
+            throw MSMError("规则或候选已变化，请重新核对")
         }
         let result = try engine.cleaner.execute(plan, mode: mode) { progress in
             Out.status("[\(progress.index + 1)/\(progress.total)] \(progress.phase)：\(progress.title)")
@@ -333,21 +346,7 @@ struct Commands {
 
     // MARK: - history
 
-    func history() throws {
-        if let id = target.flatMap(Int64.init) {
-            guard let run = try engine.cleanups.run(id: id) else { throw MSMError("没有清理记录 #\(id)") }
-            let items = try engine.cleanups.items(run: id)
-            if args.json {
-                struct Detail: Encodable { var run: CleanupRunRecord; var items: [CleanupItemRecord] }
-                return try Out.json(Detail(run: run, items: items))
-            }
-            printRunResult(run, items: items)
-            if let before = run.sessionBefore.flatMap({ try? engine.sessions.session(id: $0) }),
-               let after = run.sessionAfter.flatMap({ try? engine.sessions.session(id: $0) }) {
-                Out.line("  快照对照：#\(before.id) \(Format.bytes(before.totalBytes)) → #\(after.id) \(Format.bytes(after.totalBytes))（\(Format.delta(after.totalBytes - before.totalBytes))）")
-            }
-            return
-        }
+    func historyList() throws {
         let runs = try engine.cleanups.runs(limit: args.int("--limit") ?? 50)
         if args.json { return try Out.json(runs) }
         let total = runs.reduce(0) { $0 + $1.removedBytes }
@@ -360,6 +359,7 @@ struct Commands {
 
     func importLuma() throws {
         let summary = try LumaImport.run(engine: engine, path: target.map(PathUtil.normalize) ?? LumaImport.defaultPath)
+        if args.json { return try Out.json(["imported": summary.imported, "skipped": summary.skipped]) }
         Out.line("导入 \(summary.imported) 条 LumaSweeper 清理记录，跳过已导入 \(summary.skipped) 条。")
     }
 
@@ -385,7 +385,9 @@ struct Commands {
         let path = PathUtil.normalize(target)
         let inventory = engine.git.cachedInventory()
         if args.has("--prompt") {
-            Out.line(try engine.ai.prompt(for: path, inventory: inventory))
+            let prompt = try engine.ai.prompt(for: path, inventory: inventory)
+            if args.json { return try Out.json(["prompt": prompt]) }
+            Out.line(prompt)
             return
         }
 
@@ -505,23 +507,27 @@ struct Commands {
         Out.clearStatus()
         if args.json, !execute { return try Out.json(preview) }
 
-        Out.line("■ \(preview.title)：\(PathUtil.display(preview.target))")
-        Out.line("  预计回收：\(Format.bytes(preview.estimatedBytes))")
-        for blocker in preview.blockers { Out.line("  ✗ \(blocker)") }
-        for warning in preview.warnings { Out.line("  ! \(warning)") }
-        Out.line("  步骤：")
-        for (index, step) in preview.steps.enumerated() { Out.line("    \(index + 1). \(step)") }
-        if !preview.backup.isEmpty {
-            Out.line("  未跟踪 / 被忽略的内容：")
-            for entry in preview.backup.prefix(25) {
-                Out.line("    \(entry.included ? "备份" : "丢弃") \(Out.pad(Format.bytes(entry.bytes), 9, right: true))  \(Out.pad(entry.path, 48))  \(entry.reason)")
+        if !args.json || !args.has("--yes") {
+            let show = args.json ? Out.error : Out.line
+            show("■ \(preview.title)：\(PathUtil.display(preview.target))")
+            show("  预计回收：\(Format.bytes(preview.estimatedBytes))")
+            for blocker in preview.blockers { show("  ✗ \(blocker)") }
+            for warning in preview.warnings { show("  ! \(warning)") }
+            show("  步骤：")
+            for (index, step) in preview.steps.enumerated() { show("    \(index + 1). \(step)") }
+            if !preview.backup.isEmpty {
+                show("  未跟踪 / 被忽略的内容：")
+                for entry in preview.backup.prefix(25) {
+                    show("    \(entry.included ? "备份" : "丢弃") \(Out.pad(Format.bytes(entry.bytes), 9, right: true))  \(Out.pad(entry.path, 48))  \(entry.reason)")
+                }
+                if preview.backup.count > 25 { show("    …… 共 \(preview.backup.count) 项") }
             }
-            if preview.backup.count > 25 { Out.line("    …… 共 \(preview.backup.count) 项") }
         }
         guard execute else { return }
         guard preview.canExecute else { throw MSMError("存在阻塞项，未执行") }
         let mode: DeletionMode = args.has("--delete") ? .delete : (args.has("--trash") ? .trash : engine.config.deletionMode)
         guard Out.confirm("确认执行「\(preview.title)」（方式：\(mode.title)）？", assumeYes: args.has("--yes")) else {
+            if args.json { return try Out.json(["cancelled": true]) }
             Out.line("已取消。")
             return
         }
@@ -531,9 +537,10 @@ struct Commands {
         )])
         let result = try engine.cleaner.execute(plan, mode: mode) { Out.status("\($0.phase)：\($0.title)") }
         Out.clearStatus()
+        defer { _ = engine.git.refresh() }
+        if args.json { return try Out.json(result) }
         printRunResult(result.run, items: result.items)
         if let detail = result.items.first?.detail { Out.line("  详情：\(detail)") }
-        _ = engine.git.refresh()
     }
 
     private func resolveCommonDir(_ path: String) -> String? {

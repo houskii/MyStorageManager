@@ -5,7 +5,15 @@ public enum ScanMode: String, Codable, Sendable {
     case incremental
 }
 
+public struct SubtreeCost: Codable, Sendable {
+    public var path: String
+    public var reason: String
+    public var directories: Int64
+    public var seconds: TimeInterval
+}
+
 public struct ScanOutcome: Codable, Sendable {
+    public var slowestSubtrees: [SubtreeCost] = []
     public var path: String
     public var mode: ScanMode
     /// 为什么走全量 / 增量。
@@ -18,6 +26,12 @@ public struct ScanOutcome: Codable, Sendable {
     public var session: ScanSession?
     /// 因超大目录节流而沿用缓存的目录。
     public var deferred: [String] = []
+    public var eventCount: Int?
+    public var uniqueChanges: Int?
+    public var recursiveScans: Int?
+    public var unavailableDirectories: Int?
+    /// 可展开的目录占缓存已知目录的比例，不代表文件字节覆盖率。
+    public var directoryCoverage: Double?
 }
 
 public struct VolumeInfo: Codable, Sendable, Hashable {
@@ -39,22 +53,30 @@ public final class ScanService: @unchecked Sendable {
     public let store: Store
     public let cache: TreeCache
     public let sessions: SessionStore
-    public var config: AppConfig
+    private let configuration: Locked<AppConfig>
+    public var config: AppConfig {
+        get { configuration.withValue { $0 } }
+        set { configuration.withValue { $0 = newValue } }
+    }
+    var readHistory: (UInt64, [String], ((Int) -> Void)?) -> FSEventsHistory.Result? = {
+        FSEventsHistory.changes(since: $0, under: $1, received: $2)
+    }
 
     public init(store: Store, config: AppConfig) {
         self.store = store
         self.cache = TreeCache(store: store)
         self.sessions = SessionStore(store: store)
-        self.config = config
+        self.configuration = Locked(config)
     }
 
-    private typealias Progress = ((ScanProgress) -> Void)?
-    private typealias Cancelled = (() -> Bool)?
+    typealias Progress = ((ScanProgress) -> Void)?
+    typealias Cancelled = (() -> Bool)?
 
     public func scan(
         path rawPath: String,
         forceFull: Bool = false,
         recordSession: Bool = true,
+        scheduled: Bool = false,
         progress: ((ScanProgress) -> Void)? = nil,
         isCancelled: (() -> Bool)? = nil
     ) throws -> ScanOutcome {
@@ -71,55 +93,121 @@ public final class ScanService: @unchecked Sendable {
                 report(item)
             }
         }
-        let options = ScanOptions(skipPaths: config.effectiveSkipPaths())
+        if isCancelled?() == true { throw ScanCancelled() }
+        // App 与 CLI 共用锁，校准分批提交之间也不能启动第二个扫描。
+        let lock = open(store.paths.database + ".scan.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard lock >= 0 else { throw MSMError("无法锁定扫描任务") }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw MSMError("已有扫描正在进行") }
+        let settings = config
+        var options = ScanOptions(skipPaths: settings.effectiveSkipPaths())
+        options.fullIndexPaths = Set(settings.fullIndexPaths.filter { !$0.isEmpty }.map(PathUtil.normalize))
+        let policy = String(decoding: try JSONEncoder().encode([options.skipPaths.sorted(), options.fullIndexPaths.sorted()]), as: UTF8.self)
         let uuid = FSEventsHistory.volumeUUID(device: info.device)
+        if let parent = try cache.root(containing: path), parent.path != path,
+           try sessions.pendingCalibration(root: parent.path) != nil {
+            throw MSMError("请先校准扫描根 \(parent.path)")
+        }
+        let pending = try sessions.pendingCalibration(root: path)
+        do {
+            let staged = try pending.map { _ in
+                try stageCalibration(path: path, info: info, uuid: uuid, policy: policy, options: options,
+                                     progress: progress, isCancelled: isCancelled)
+            }
+            var result = try store.db.transaction {
+                let containing = try cache.root(containing: path)
+                var outcome: ScanOutcome
+                if let staged, let containing, containing.path == path {
+                    outcome = try finishCalibration(staged, root: containing, uuid: uuid, options: options,
+                                                    progress: progress, isCancelled: isCancelled)
+                } else {
+                    outcome = try refresh(path: path, info: info, uuid: uuid, policy: policy, options: options,
+                                          forceFull: forceFull, progress: progress, isCancelled: isCancelled)
+                }
+                guard let node = try cache.node(path: path),
+                      let current = FileStat.lstat(path), current.isDirectory, current.inode == info.inode,
+                      current.device == info.device, UInt64(bitPattern: node.ino) == info.inode,
+                      node.nodeFlags.isDisjoint(with: [.denied, .error, .mountPoint, .skipped]),
+                      FSEventsHistory.volumeUUID(device: info.device) == uuid else {
+                    throw MSMError("扫描根不可读取或已变化，保留上次有效快照")
+                }
+                if containing == nil || containing?.path == path {
+                    try store.db.run("INSERT OR REPLACE INTO scan_policy VALUES(?, ?)", [path, policy])
+                    try store.db.run("UPDATE scan_root SET device = ? WHERE path = ?", [Int(info.device), path])
+                }
+                if let containing, containing.path != path, outcome.mode == .full {
+                    // 单独重扫子树时可能临时越过排除项，或使用不同的文件索引配置。
+                    // 下一次扫描根目录必须重新核对整个范围，不能继续沿用旧策略。
+                    if options.skipPaths.contains(where: { PathUtil.isSameOrAncestor($0, of: path) }) {
+                        try store.db.run("DELETE FROM scan_policy WHERE root = ?", [containing.path])
+                    } else {
+                        try store.db.run("DELETE FROM scan_policy WHERE root = ? AND policy != ?", [containing.path, policy])
+                    }
+                }
+                if outcome.mode == .full {
+                    for item in try cache.pendingSlowDirectories() where PathUtil.isSameOrAncestor(path, of: item.path) {
+                        try store.db.run("UPDATE slow_dir SET pending = 0 WHERE path = ?", [item.path])
+                    }
+                }
+                let missing = try cache.flaggedNodes([.denied, .error, .skipped, .mountPoint], under: path).count
+                outcome.unavailableDirectories = missing
+                outcome.directoryCoverage = max(0, 1 - Double(missing + outcome.deferred.count) / Double(max(1, node.totalDirs + 1)))
+                if staged != nil || (outcome.recursiveScans ?? 0) > 0 {
+                    // 瞬时 I/O 错误不能当作已修复的事件缺口。明确无权限的范围另以 skipped 标记。
+                    if let failed = try cache.flaggedNodes(.error, under: path).first {
+                        throw EventGap(root: containing?.path ?? path, reason: "校准读取失败：\(failed.path)")
+                    }
+                }
+                if missing > 0 { outcome.reason += "，未展开 \(missing) 个目录" }
+                if isCancelled?() == true { throw ScanCancelled() }
+                if recordSession && outcome.deferred.isEmpty {
+                    progress?(ScanProgress(directories: outcome.directoriesRead, phase: "生成快照"))
+                    var coverage = options
+                    coverage.fullIndexPaths = options.fullIndexPaths.filter {
+                        PathUtil.isSameOrAncestor(path, of: $0) || PathUtil.isAncestor($0, of: path)
+                    }
+                    outcome.session = try sessions.record(
+                        root: path, nodeID: node.id, cache: cache, startedAt: started, mode: outcome.mode,
+                        directoriesRead: outcome.directoriesRead, note: (scheduled ? "定时扫描 · " : "") + outcome.reason, minBytes: settings.snapshotMinBytes,
+                        options: coverage, volumeUUID: uuid
+                    )
+                }
+                if isCancelled?() == true { throw ScanCancelled() }
+                return outcome
+            }
+            if result.session != nil { _ = try? sessions.prune() }
+            result.duration = Date().timeIntervalSince(started)
+            return result
+        } catch let gap as EventGap {
+            try markPending(root: gap.root, reason: gap.reason)
+            throw MSMError("\(gap.reason)，\(gap.root) 待校准。已保留上次有效快照，请再次扫描该根目录")
+        }
+    }
 
-        // 根节点已经不在缓存里（例如根目录被删后重建）：丢掉这条根记录，按新根处理。
+    private func refresh(path: String, info: FileStat.Info, uuid: String?, policy: String, options: ScanOptions,
+                         forceFull: Bool, progress: Progress, isCancelled: Cancelled) throws -> ScanOutcome {
         for root in try cache.roots() where try cache.node(id: root.node) == nil {
             try cache.dropRootRecord(path: root.path)
         }
         let roots = try cache.roots()
-
-        var outcome: ScanOutcome
-        if let root = roots.first(where: { $0.path == path }) {
-            if let reason = fullScanReason(root: root, uuid: uuid, forceFull: forceFull) {
-                outcome = try fullRescan(nodeID: root.node, path: path, rootToUpdate: root, roots: roots, uuid: uuid, options: options, reason: reason, progress: progress, isCancelled: isCancelled)
-            } else {
-                outcome = try incremental(root: root, scope: path, nodeID: root.node, uuid: uuid, updateCursor: true, options: options, progress: progress, isCancelled: isCancelled)
-                    ?? fullRescan(nodeID: root.node, path: path, rootToUpdate: root, roots: roots, uuid: uuid, options: options, reason: "FSEvents 历史不可用", progress: progress, isCancelled: isCancelled)
-            }
-        } else if let container = roots.filter({ PathUtil.isAncestor($0.path, of: path) }).max(by: { $0.path.count < $1.path.count }) {
-            if let nodeID = try cache.nodeID(for: path), let node = try cache.node(id: nodeID), !node.nodeFlags.contains(.skipped) {
-                if let reason = fullScanReason(root: container, uuid: uuid, forceFull: forceFull) {
-                    outcome = try fullRescan(nodeID: nodeID, path: path, rootToUpdate: nil, roots: roots, uuid: uuid, options: options, reason: reason, progress: progress, isCancelled: isCancelled)
-                } else {
-                    // 子树刷新不推进根的游标：之后根的增量会再回放一次这些事件，重读是幂等的。
-                    outcome = try incremental(root: container, scope: path, nodeID: nodeID, uuid: uuid, updateCursor: false, options: options, progress: progress, isCancelled: isCancelled)
-                        ?? fullRescan(nodeID: nodeID, path: path, rootToUpdate: nil, roots: roots, uuid: uuid, options: options, reason: "FSEvents 历史不可用", progress: progress, isCancelled: isCancelled)
-                }
-            } else {
-                outcome = try graft(path: path, container: container, options: options, progress: progress, isCancelled: isCancelled)
-            }
-        } else {
-            outcome = try newRoot(path: path, device: info.device, uuid: uuid, roots: roots, options: options, progress: progress, isCancelled: isCancelled)
+        guard let root = try cache.root(containing: path) else {
+            return try newRoot(path: path, device: info.device, uuid: uuid, roots: roots, options: options,
+                               progress: progress, isCancelled: isCancelled)
         }
-
-        outcome.duration = Date().timeIntervalSince(started)
-        if recordSession, let nodeID = try cache.nodeID(for: path) {
-            progress?(ScanProgress(directories: outcome.directoriesRead, phase: "生成快照"))
-            outcome.session = try sessions.record(
-                root: path,
-                nodeID: nodeID,
-                cache: cache,
-                startedAt: started,
-                mode: outcome.mode,
-                directoriesRead: outcome.directoriesRead,
-                note: outcome.reason,
-                minBytes: config.snapshotMinBytes
-            )
-            try? sessions.prune()
+        guard let node = try cache.node(path: path), !node.nodeFlags.contains(.skipped) else {
+            return try graft(path: path, container: root, options: options, progress: progress, isCancelled: isCancelled)
         }
-        return outcome
+        let samePolicy = try store.db.scalarInt("SELECT 1 FROM scan_policy WHERE root = ? AND policy = ?", [root.path, policy]) == 1
+        var reason = fullScanReason(root: root, uuid: uuid, forceFull: forceFull)
+        if !samePolicy { reason = "扫描范围或索引设置已变化" }
+        if UInt64(bitPattern: node.ino) != info.inode || root.device != info.device { reason = "目录或卷已替换" }
+        if let reason {
+            return try fullRescan(nodeID: node.id, path: path, rootToUpdate: root.path == path ? root : nil,
+                                  roots: roots, uuid: uuid, options: options, reason: reason,
+                                  progress: progress, isCancelled: isCancelled)
+        }
+        return try incremental(root: root, scope: path, nodeID: node.id, uuid: uuid, updateCursor: path == root.path,
+                               options: options, progress: progress, isCancelled: isCancelled)
     }
 
     private func fullScanReason(root: ScanRoot, uuid: String?, forceFull: Bool) -> String? {
@@ -143,7 +231,7 @@ public final class ScanService: @unchecked Sendable {
         _ = try cache.insertRoot(path: path, scanned: scanned, device: device, uuid: uuid, eventID: eventID)
         return ScanOutcome(
             path: path, mode: .full, reason: "首次扫描该路径", duration: 0,
-            directoriesRead: scanned.totalDirs + 1, changedDirectories: 0,
+            directoriesRead: scanned.directoriesRead, changedDirectories: 0,
             totalBytes: scanned.totalBytes, totalFiles: scanned.totalFiles, session: nil
         )
     }
@@ -166,7 +254,7 @@ public final class ScanService: @unchecked Sendable {
         }
         return ScanOutcome(
             path: path, mode: .full, reason: reason, duration: 0,
-            directoriesRead: scanned.totalDirs + 1, changedDirectories: 0,
+            directoriesRead: scanned.directoriesRead, changedDirectories: 0,
             totalBytes: scanned.totalBytes, totalFiles: scanned.totalFiles, session: nil
         )
     }
@@ -185,25 +273,26 @@ public final class ScanService: @unchecked Sendable {
         }
         return ScanOutcome(
             path: path, mode: .full, reason: "补扫 \(PathUtil.display(container.path)) 缓存中缺失的目录", duration: 0,
-            directoriesRead: scanned.totalDirs + 1, changedDirectories: 0,
+            directoriesRead: scanned.directoriesRead, changedDirectories: 0,
             totalBytes: scanned.totalBytes, totalFiles: scanned.totalFiles, session: nil
         )
     }
 
-    /// 返回 nil 表示 FSEvents 不可用，需要调用方回退到全量。
-    private func incremental(
-        root: ScanRoot, scope: String, nodeID: Int64, uuid: String?, updateCursor: Bool, options: ScanOptions,
+    func incremental(
+        root: ScanRoot, scope: String, nodeID: Int64, uuid: String?, updateCursor: Bool, options: ScanOptions, replay: Bool = false,
         progress: Progress, isCancelled: Cancelled
-    ) throws -> ScanOutcome? {
+    ) throws -> ScanOutcome {
         let nextEventID = FSEventsHistory.currentEventID
         progress?(ScanProgress(phase: "读取上次扫描以来的变更记录"))
         // FSEvents 报告的是解析符号链接后的路径（/tmp → /private/tmp），订阅真实路径再映射回来。
         let watched = FileStat.realPath(scope).map(PathUtil.normalize) ?? scope
-        let history = FSEventsHistory.changes(since: root.eventID, under: [watched]) { count in
+        let history = readHistory(root.eventID, [watched]) { count in
             progress?(ScanProgress(phase: "读取上次扫描以来的变更记录：已收到 \(count) 条"))
         }
-        guard let history, !history.requiresFullRescan else {
-            return nil
+        if isCancelled?() == true { throw ScanCancelled() }
+        guard let history, nextEventID >= root.eventID, !history.requiresFullRescan,
+              !history.changes.contains(where: { $0.recursive && PathUtil.isSameOrAncestor($0.path, of: watched) }) else {
+            throw EventGap(root: root.path, reason: "事件历史缺失或扫描根发生变化")
         }
         func mapped(_ path: String) -> String {
             guard watched != scope, PathUtil.isSameOrAncestor(watched, of: path) else { return path }
@@ -227,9 +316,13 @@ public final class ScanService: @unchecked Sendable {
                   let node = try cache.node(id: nearest.id) else { continue }
             if node.nodeFlags.contains(.skipped) || node.nodeFlags.contains(.mountPoint) { continue }
             let exact = nearest.path == changed
-            if exact, change.recursive {
+            let live = exact ? FileStat.lstat(nearest.path) : nil
+            if exact, live?.isDirectory == true, live?.device != root.device {
+                throw EventGap(root: root.path, reason: "挂载点已变化")
+            }
+            if exact, live?.isDirectory == true, change.recursive || live?.inode != UInt64(bitPattern: node.ino) {
                 rescans.insert(nearest.path)
-            } else if exact, !FileStat.exists(nearest.path), nearest.path != scope {
+            } else if exact, live?.isDirectory != true, nearest.path != scope {
                 rereads.insert(PathUtil.parent(nearest.path))
             } else {
                 rereads.insert(nearest.path)
@@ -237,21 +330,22 @@ public final class ScanService: @unchecked Sendable {
         }
 
         // 之前因节流沿用缓存的超大目录：窗口过了就补读，即使这次没有新事件。
-        let slowInterval = TimeInterval(max(0, config.slowDirRefreshHours)) * 3600
-        for pending in (try? cache.pendingSlowDirectories()) ?? []
-        where PathUtil.isSameOrAncestor(scope, of: pending.path) && Date().timeIntervalSince(pending.readAt) >= slowInterval {
+        let slowInterval = replay ? 0 : TimeInterval(max(0, config.slowDirRefreshHours)) * 3600
+        for pending in try cache.pendingSlowDirectories()
+        where PathUtil.isSameOrAncestor(scope, of: pending.path) && !isSkipped(pending.path) {
             rereads.insert(pending.path)
         }
-
-        let rescanPaths = rescans.sorted()
-        func coveredByRescan(_ path: String) -> Bool {
-            rescanPaths.contains { $0 != path && PathUtil.isAncestor($0, of: path) }
+        let rescanPaths = rescans.filter { !FSEventsHistory.covered($0, by: rescans, includingSelf: false) }.sorted()
+        let ordered = rereads.filter { !FSEventsHistory.covered($0, by: rescans) }.sorted {
+            let a = $0.split(separator: "/").count, b = $1.split(separator: "/").count
+            return a == b ? $0 < $1 : a < b
         }
-
         var directoriesRead: Int64 = 0
         var processed = 0
-        let total = rescans.count + rereads.count
-        let scanner = TreeScanner(options: ScanOptions(skipPaths: Set(skip)))
+        let total = rescanPaths.count + ordered.count
+        var subtreeOptions = options
+        subtreeOptions.skipPaths = Set(skip)
+        let scanner = TreeScanner(options: subtreeOptions)
         /// 子树扫描的进度并入整体：目录数在已读基础上累加。
         func subtreeProgress(_ phase: String, _ current: String) -> ((ScanProgress) -> Void)? {
             guard let progress else { return nil }
@@ -262,15 +356,25 @@ public final class ScanService: @unchecked Sendable {
             }
         }
 
-        for path in rescanPaths where !coveredByRescan(path) {
+        var costs: [SubtreeCost] = []
+        func measure(_ path: String, _ reason: String, _ start: TimeInterval, _ count: Int64) {
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            if costs.count == 10 && elapsed <= (costs.last?.seconds ?? 0) { return }
+            costs.append(SubtreeCost(path: path, reason: reason, directories: count, seconds: elapsed))
+            costs.sort { $0.seconds > $1.seconds }
+            if costs.count > 10 { costs.removeLast() }
+        }
+        for path in rescanPaths {
             if isCancelled?() ?? false { throw ScanCancelled() }
             // 每次处理前按路径重新定位节点：前面的重读可能已经删除或重建了它。
             guard let id = try cache.nodeID(for: path) else { continue }
             if FileStat.lstat(path)?.isDirectory == true {
-                progress?(ScanProgress(directories: directoriesRead, phase: "整体重扫变化较大的目录", step: processed, steps: total, current: path))
-                let scanned = try scanner.scan(path: path, rootName: PathUtil.lastComponent(path), progress: subtreeProgress("整体重扫变化较大的目录", path))
+                progress?(ScanProgress(directories: directoriesRead, phase: "整体重扫变化较大的目录", step: processed + 1, steps: total, current: path))
+                let started = ProcessInfo.processInfo.systemUptime
+                let scanned = try scanner.scan(path: path, rootName: PathUtil.lastComponent(path), progress: subtreeProgress("整体重扫变化较大的目录", path), isCancelled: isCancelled)
                 try cache.replaceSubtree(id: id, with: scanned)
-                directoriesRead += scanned.totalDirs + 1
+                directoriesRead += scanned.directoriesRead
+                measure(path, "递归事件", started, scanned.directoriesRead)
             } else if path != scope {
                 try cache.removeSubtree(id: id)
             }
@@ -279,11 +383,9 @@ public final class ScanService: @unchecked Sendable {
 
         let reader = DirectoryReader()
         // 浅层优先：父目录重读时新发现的子树会被整体扫描，深层事件随后跳过。
-        let ordered = rereads.filter { path in !rescanPaths.contains { PathUtil.isSameOrAncestor($0, of: path) } }
-            .sorted { $0.split(separator: "/").count < $1.split(separator: "/").count }
-        var freshlyScanned: [String] = []
+        var freshlyScanned = Set<String>()
         var deferred: [String] = []
-        let slowDirs = (try? cache.slowDirectories()) ?? [:]
+        let slowDirs = try cache.slowDirectories()
         var lastReport = Date.distantPast
         for path in ordered {
             if isCancelled?() ?? false { throw ScanCancelled() }
@@ -292,39 +394,40 @@ public final class ScanService: @unchecked Sendable {
                 lastReport = Date()
                 progress?(ScanProgress(directories: directoriesRead, phase: "重读变化过的目录", step: processed, steps: total, current: path))
             }
-            if freshlyScanned.contains(where: { PathUtil.isAncestor($0, of: path) }) { continue }
+            if FSEventsHistory.covered(path, by: freshlyScanned) { continue }
             guard let id = try cache.nodeID(for: path) else { continue }
             if path != scope, let slow = slowDirs[path], Date().timeIntervalSince(slow.readAt) < slowInterval {
                 deferred.append(path)
-                try? cache.markSlowDirectoryPending(path)
+                try cache.markSlowDirectoryPending(path)
                 continue
             }
             let readStarted = Date()
             let added = try reread(
                 path: path, id: id, scope: scope, reader: reader, scanner: scanner, skip: Set(skip),
-                progress: { child in subtreeProgress("扫描新出现的目录", child) }
+                isCancelled: isCancelled, measure: measure, progress: { child in subtreeProgress("扫描新出现的目录", child) }
             )
             let seconds = Date().timeIntervalSince(readStarted)
             if seconds >= 2 || added.entries >= 50_000 || slowDirs[path] != nil {
-                try? cache.markSlowDirectory(path, entries: added.entries, seconds: seconds)
+                try cache.markSlowDirectory(path, entries: added.entries, seconds: seconds)
             }
             Debug.slow("重读", path, since: readStarted)
             directoriesRead += added.directories
-            freshlyScanned.append(contentsOf: added.newSubtrees)
+            freshlyScanned.formUnion(added.newSubtrees)
         }
 
-        if updateCursor {
+        if updateCursor && deferred.isEmpty {
             try cache.updateRootCursor(path: root.path, uuid: uuid, eventID: nextEventID, full: false)
         }
         let node = try cache.node(id: nodeID)
-        var reason = "增量刷新：系统记录了 \(history.eventCount) 条变更，\(total) 个目录需要重读"
+        var reason = "增量刷新：系统记录了 \(history.eventCount) 条变更，合并后 \(total) 个目录需要重读（递归 \(rescanPaths.count) 个）"
         if !deferred.isEmpty {
             reason += "；\(deferred.count) 个超大目录 \(config.slowDirRefreshHours) 小时内统计过，本次沿用缓存（\(deferred.prefix(3).map(PathUtil.display).joined(separator: "、"))）"
         }
         return ScanOutcome(
-            path: scope, mode: .incremental, reason: reason,
+            slowestSubtrees: costs, path: scope, mode: .incremental, reason: reason,
             duration: 0, directoriesRead: directoriesRead, changedDirectories: total,
-            totalBytes: node?.totalBytes ?? 0, totalFiles: node?.totalFiles ?? 0, session: nil, deferred: deferred
+            totalBytes: node?.totalBytes ?? 0, totalFiles: node?.totalFiles ?? 0, session: nil, deferred: deferred, eventCount: history.eventCount,
+            uniqueChanges: history.changes.count, recursiveScans: rescanPaths.count + freshlyScanned.count
         )
     }
 
@@ -332,7 +435,7 @@ public final class ScanService: @unchecked Sendable {
     /// 同名但 inode 变了的子目录（被整体替换）会整棵重扫。
     private func reread(
         path: String, id: Int64, scope: String, reader: DirectoryReader, scanner: TreeScanner, skip: Set<String>,
-        progress: (String) -> ((ScanProgress) -> Void)? = { _ in nil }
+        isCancelled: Cancelled, measure: (String, String, TimeInterval, Int64) -> Void, progress: (String) -> ((ScanProgress) -> Void)? = { _ in nil }
     ) throws -> (directories: Int64, newSubtrees: [String], entries: Int64) {
         guard let info = FileStat.lstat(path), info.isDirectory else {
             if path != scope { try cache.removeSubtree(id: id) }
@@ -344,7 +447,7 @@ public final class ScanService: @unchecked Sendable {
         var flags: NodeFlags = []
         var bigFiles: [BigFile] = []
         var directories: [String: DirectoryEntry] = [:]
-        let threshold = scanner.options.bigFileThreshold
+        let threshold = scanner.options.fileThreshold(in: path)
         let status = reader.read(path) { entry in
             if entry.kind == .directory {
                 directories[entry.name] = entry
@@ -360,43 +463,54 @@ public final class ScanService: @unchecked Sendable {
                 if entry.name == ".git" { flags.formUnion([.gitRoot, .gitLink]) }
             }
         }
-        if status == EACCES || status == EPERM { flags.insert(.denied) } else if status != 0 { flags.insert(.error) }
+        guard status == 0 else { throw MSMError("重读目录失败（\(status)）：\(path)，已保留上次快照") }
 
         var read: Int64 = 1
         var newSubtrees: [String] = []
-        let cachedChildren = try cache.children(of: id)
+        let cachedChildren = try cache.children(of: id, limit: -1)
         let cachedByName = Dictionary(cachedChildren.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
-        if status == 0 {
-            for child in cachedChildren where directories[child.name] == nil {
-                try cache.removeSubtree(id: child.id)
-            }
+        for child in cachedChildren where directories[child.name] == nil {
+            try cache.removeSubtree(id: child.id)
         }
         for (name, entry) in directories {
             let childPath = PathUtil.join(path, name)
             if let cached = cachedByName[name] {
+                if entry.device != info.device || skip.contains(childPath) {
+                    let placeholder = ScanNode(name: name, mtime: entry.modified)
+                    placeholder.ino = entry.inode
+                    placeholder.flags = entry.device != info.device ? .mountPoint : .skipped
+                    if cached.nodeFlags != placeholder.flags || UInt64(bitPattern: cached.ino) != entry.inode {
+                        try cache.replaceSubtree(id: cached.id, with: placeholder)
+                    }
+                    continue
+                }
                 let cachedIno = UInt64(bitPattern: cached.ino)
-                if cachedIno == 0 {
-                    try cache.setInode(id: cached.id, ino: entry.inode)
-                } else if cachedIno != entry.inode, entry.device == info.device, !skip.contains(childPath) {
-                    let scanned = try scanner.scan(path: childPath, rootName: name, progress: progress(childPath))
+                if cachedIno != entry.inode || !cached.nodeFlags.isDisjoint(with: [.mountPoint, .skipped]) {
+                    let started = ProcessInfo.processInfo.systemUptime
+                    let scanned = try scanner.scan(path: childPath, rootName: name, progress: progress(childPath), isCancelled: isCancelled)
                     try cache.replaceSubtree(id: cached.id, with: scanned)
-                    read += scanned.totalDirs + 1
+                    measure(childPath, "目录替换", started, scanned.directoriesRead)
+                    read += scanned.directoriesRead
                     newSubtrees.append(childPath)
                 }
                 continue
             }
             if entry.device != info.device {
                 let placeholder = ScanNode(name: name, mtime: entry.modified)
+                placeholder.ino = entry.inode
                 placeholder.flags.insert(.mountPoint)
                 try cache.addSubtree(parent: id, scanned: placeholder)
             } else if skip.contains(childPath) {
                 let placeholder = ScanNode(name: name, mtime: entry.modified)
+                placeholder.ino = entry.inode
                 placeholder.flags.insert(.skipped)
                 try cache.addSubtree(parent: id, scanned: placeholder)
             } else {
-                let scanned = try scanner.scan(path: childPath, rootName: name, progress: progress(childPath))
+                let started = ProcessInfo.processInfo.systemUptime
+                let scanned = try scanner.scan(path: childPath, rootName: name, progress: progress(childPath), isCancelled: isCancelled)
                 try cache.addSubtree(parent: id, scanned: scanned)
-                read += scanned.totalDirs + 1
+                measure(childPath, "新增目录", started, scanned.directoriesRead)
+                read += scanned.directoriesRead
                 newSubtrees.append(childPath)
             }
         }

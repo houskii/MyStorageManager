@@ -51,6 +51,8 @@ public struct CleanupItemRecord: Codable, Identifiable, Hashable, Sendable {
     public var status: ItemStatus
     public var message: String?
     public var detail: String?
+    /// 删除时记录。旧版 path 未区分文件和目录，不能靠现在的文件系统反推。
+    public var type: String? = nil
 
     public var removedBytes: Int64 { max(0, bytesBefore - bytesAfter) }
 }
@@ -89,11 +91,16 @@ public final class CleanupStore: @unchecked Sendable {
 
     private static let itemColumns = "run, seq, path, rule_id, kind, action, bytes_before, bytes_after, status, message, detail"
 
+    // 在第一次写入时升级旧库。只查询历史时不需要改表。
+    private func hasItemType() throws -> Bool {
+        try db.scalarInt("SELECT 1 FROM pragma_table_info('cleanup_item') WHERE name = 'item_type'") != nil
+    }
+
     private static func readItem(_ s: SQLiteStatement) -> CleanupItemRecord {
         CleanupItemRecord(
             run: s.int64(0), seq: s.int(1), path: s.string(2) ?? "", ruleID: s.string(3), kind: s.string(4) ?? "",
             action: s.string(5) ?? "", bytesBefore: s.int64(6), bytesAfter: s.int64(7),
-            status: ItemStatus(rawValue: s.string(8) ?? "") ?? .failed, message: s.string(9), detail: s.string(10)
+            status: ItemStatus(rawValue: s.string(8) ?? "") ?? .failed, message: s.string(9), detail: s.string(10), type: s.string(11)
         )
     }
 
@@ -108,10 +115,17 @@ public final class CleanupStore: @unchecked Sendable {
     }
 
     func addItem(_ item: CleanupItemRecord) throws {
+        if try !hasItemType() {
+            try db.sync {
+                // 另一进程可能正好完成了升级。
+                do { try db.execute("ALTER TABLE cleanup_item ADD COLUMN item_type TEXT") }
+                catch { if try !hasItemType() { throw error } }
+            }
+        }
         try db.run("""
-        INSERT OR REPLACE INTO cleanup_item(run, seq, path, rule_id, kind, action, bytes_before, bytes_after, status, message, detail)
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, [item.run, item.seq, item.path, item.ruleID, item.kind, item.action, item.bytesBefore, item.bytesAfter, item.status.rawValue, item.message, item.detail])
+        INSERT OR REPLACE INTO cleanup_item(run, seq, path, rule_id, kind, action, bytes_before, bytes_after, status, message, detail, item_type)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, [item.run, item.seq, item.path, item.ruleID, item.kind, item.action, item.bytesBefore, item.bytesAfter, item.status.rawValue, item.message, item.detail, item.type])
     }
 
     func finishRun(id: Int64, finishedAt: Date = Date(), volumeFree: Int64, measuredBefore: Int64, measuredAfter: Int64, succeeded: Int, failed: Int, skipped: Int, sessionAfter: Int64?) throws {
@@ -143,18 +157,20 @@ public final class CleanupStore: @unchecked Sendable {
 
     public func items(run: Int64) throws -> [CleanupItemRecord] {
         var result: [CleanupItemRecord] = []
-        try db.query("SELECT \(Self.itemColumns) FROM cleanup_item WHERE run = ? ORDER BY seq", [run]) { result.append(Self.readItem($0)) }
+        let typeColumn = try hasItemType() ? "item_type" : "NULL"
+        try db.query("SELECT \(Self.itemColumns), \(typeColumn) FROM cleanup_item WHERE run = ? ORDER BY seq", [run]) { result.append(Self.readItem($0)) }
         return result
     }
 
     /// 所有成功的历史清理项，供报告做路径匹配。
     public func successfulItems() throws -> [(item: CleanupItemRecord, date: Date, source: String)] {
         var result: [(CleanupItemRecord, Date, String)] = []
+        let typeColumn = try hasItemType() ? "i.item_type" : "NULL"
         try db.query("""
-        SELECT i.run, i.seq, i.path, i.rule_id, i.kind, i.action, i.bytes_before, i.bytes_after, i.status, i.message, i.detail, r.started_at, r.source
+        SELECT i.run, i.seq, i.path, i.rule_id, i.kind, i.action, i.bytes_before, i.bytes_after, i.status, i.message, i.detail, \(typeColumn), r.started_at, r.source
         FROM cleanup_item i JOIN cleanup_run r ON r.id = i.run WHERE i.status = 'succeeded' ORDER BY r.started_at
         """) { s in
-            result.append((Self.readItem(s), Date(timeIntervalSince1970: s.double(11)), s.string(12) ?? "msm"))
+            result.append((Self.readItem(s), Date(timeIntervalSince1970: s.double(12)), s.string(13) ?? "msm"))
         }
         return result
     }

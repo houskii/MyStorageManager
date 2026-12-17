@@ -133,7 +133,7 @@ public final class TreeCache: @unchecked Sendable {
 
     public func path(of id: Int64) throws -> String? {
         let chain = try lineage(of: id)
-        guard let first = chain.first, first.parent == nil else { return nil }
+        guard let first = chain.first, first.parent == nil, !first.name.isEmpty else { return nil }
         return chain.dropFirst().reduce(first.name) { PathUtil.join($0, $1.name) }
     }
 
@@ -179,8 +179,8 @@ public final class TreeCache: @unchecked Sendable {
     // MARK: - 写入
 
     /// 新建扫描根并写入整棵树，返回根节点 id。
-    func insertRoot(path: String, scanned: ScanNode, device: Int32, uuid: String?, eventID: UInt64) throws -> Int64 {
-        try db.transaction {
+    func insertRoot(path: String, scanned: ScanNode, device: Int32, uuid: String?, eventID: UInt64, staged: Bool = false) throws -> Int64 {
+        try db.scanWrite {
             try db.run("""
             INSERT INTO node(parent, name, mtime, own_bytes, own_files, total_bytes, total_files, total_dirs, newest, flags, ino)
             VALUES(NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -188,6 +188,7 @@ public final class TreeCache: @unchecked Sendable {
             let rootID = db.lastInsertRowID
             try insertBigFiles(scanned.bigFiles, dir: rootID)
             try insertChildren(of: scanned, parentID: rootID)
+            if staged { return rootID }
             let now = Date().timeIntervalSince1970
             try db.run("""
             INSERT INTO scan_root(path, node, device, fsevents_uuid, event_id, full_scan_at, scan_at) VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -208,6 +209,11 @@ public final class TreeCache: @unchecked Sendable {
     }
 
     func dropRootRecord(path: String) throws {
+        if let stage = try db.scalarInt("SELECT stage FROM scan_pending WHERE root = ?", [path]) {
+            try removeSubtree(id: stage)
+        }
+        try db.run("DELETE FROM scan_pending WHERE root = ?", [path])
+        try db.run("DELETE FROM scan_policy WHERE root = ?", [path])
         try db.run("DELETE FROM scan_root WHERE path = ?", [path])
     }
 
@@ -217,17 +223,17 @@ public final class TreeCache: @unchecked Sendable {
 
     /// 删除扫描根（被更大的根吸收时使用）。
     func dropRoot(_ root: ScanRoot) throws {
-        try db.transaction {
+        try db.scanWrite {
             try deleteDescendants(of: root.node)
             try db.run("DELETE FROM bigfile WHERE dir = ?", [root.node])
             try db.run("DELETE FROM node WHERE id = ?", [root.node])
-            try db.run("DELETE FROM scan_root WHERE path = ?", [root.path])
+            try dropRootRecord(path: root.path)
         }
     }
 
     /// 用新扫描结果替换某个已有节点的整棵子树，并把差值传播给祖先。
     func replaceSubtree(id: Int64, with scanned: ScanNode) throws {
-        try db.transaction {
+        try db.scanWrite {
             guard let old = try node(id: id) else { return }
             try deleteDescendants(of: id)
             try db.run("DELETE FROM bigfile WHERE dir = ?", [id])
@@ -251,7 +257,7 @@ public final class TreeCache: @unchecked Sendable {
 
     /// 在 parent 下新增一棵子树（增量扫描发现新目录时）。
     func addSubtree(parent: Int64, scanned: ScanNode) throws {
-        try db.transaction {
+        try db.scanWrite {
             try db.run("""
             INSERT INTO node(parent, name, mtime, own_bytes, own_files, total_bytes, total_files, total_dirs, newest, flags, ino)
             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -265,7 +271,7 @@ public final class TreeCache: @unchecked Sendable {
 
     /// 删除节点及其子树，并从祖先中扣除。
     public func removeSubtree(id: Int64) throws {
-        try db.transaction {
+        try db.scanWrite {
             guard let old = try node(id: id) else { return }
             try deleteDescendants(of: id)
             try db.run("DELETE FROM bigfile WHERE dir = ?", [id])
@@ -274,7 +280,9 @@ public final class TreeCache: @unchecked Sendable {
                 try propagate(from: parent, bytes: -old.totalBytes, files: -old.totalFiles, dirs: -(old.totalDirs + 1), newest: 0)
             } else {
                 // 扫描根本身被删掉：同时移除根记录，否则之后的扫描会一直找不到节点。
-                try db.run("DELETE FROM scan_root WHERE node = ?", [id])
+                if try db.scalarInt("SELECT 1 FROM scan_root WHERE node = ?", [id]) == 1 {
+                    try dropRootRecord(path: old.name)
+                }
             }
         }
     }
@@ -285,7 +293,7 @@ public final class TreeCache: @unchecked Sendable {
         let parentPath = PathUtil.parent(path)
         guard let parentID = try nodeID(for: parentPath), let parentNode = try node(id: parentID) else { return }
         let name = PathUtil.lastComponent(path)
-        try db.transaction {
+        try db.scanWrite {
             try db.run("DELETE FROM bigfile WHERE dir = ? AND name = ?", [parentID, name])
             let deducted = max(0, min(bytes, parentNode.ownBytes))
             try db.run("UPDATE node SET own_bytes = own_bytes - ?, own_files = MAX(0, own_files - 1) WHERE id = ?", [deducted, parentID])
@@ -295,7 +303,7 @@ public final class TreeCache: @unchecked Sendable {
 
     /// 只更新目录自身的直接文件部分（增量重读目录时）。
     func updateOwn(id: Int64, mtime: Int64, ownBytes: Int64, ownFiles: Int64, newestOwn: Int64, flags: NodeFlags, bigFiles: [BigFile]) throws {
-        try db.transaction {
+        try db.scanWrite {
             guard let old = try node(id: id) else { return }
             let deltaBytes = ownBytes - old.ownBytes
             let deltaFiles = ownFiles - old.ownFiles

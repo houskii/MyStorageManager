@@ -1,10 +1,21 @@
 import MSMCore
 import SwiftUI
 
+private extension View {
+    func gitCard(highlight: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return clipShape(shape)
+            .background(WorkspaceStyle.accent.opacity(highlight ? 0.075 : 0), in: shape)
+            .background(WorkspaceStyle.paper, in: shape)
+            .overlay(shape.stroke(highlight ? WorkspaceStyle.accent.opacity(0.4) : Color.primary.opacity(0.10)))
+    }
+}
+
 /// Git 资产：按远端分组。卡片默认收起，展开后才排版里面的工作区行。
 struct GitView: View {
     @Environment(AppModel.self) private var model
     @State private var operation: GitOperation?
+    @State private var returnGroup: String?
     @State private var query = ""
     @State private var filter: GitFilter = .all
     @State private var sortKey: GitSortKey = .total
@@ -65,6 +76,7 @@ struct GitView: View {
         var dirty = 0
         var untracked = 0
         var unpushed = 0
+        var unknown = false
         var idle = 0
         var last: Int64 = 0
     }
@@ -78,33 +90,36 @@ struct GitView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            if let inventory = model.inventory {
-                let groups = makeGroups(inventory)
-                tiles(groups)
-                toolbar(groups)
-                Divider()
-                repoList(groups)
-            } else if model.isRefreshingGit {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text(model.gitProgress ?? "正在盘点 Git 仓库…")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+            if let operation {
+                GitPreview(operation: operation) {
+                    returnGroup = model.inventory?.groups.first { group in
+                        group.clones.contains { $0.commonDir == operation.commonDir }
+                    }?.key
+                    self.operation = nil
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .id(operation)
             } else {
-                EmptyState(
-                    symbol: "arrow.triangle.branch",
-                    title: "还没有盘点",
-                    message: "",
-                    action: model.roots.isEmpty ? ("先扫描整个磁盘", { model.scan() }) : ("开始盘点", { model.refreshGit() })
-                )
+                header
+                if let inventory = model.inventory {
+                    let groups = makeGroups(inventory)
+                    tiles(groups)
+                    toolbar(groups)
+                    repoList(groups)
+                } else if model.isRefreshingGit {
+                    ProgressView(model.gitProgress ?? "正在盘点 Git 仓库…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    EmptyState(
+                        symbol: "arrow.triangle.branch",
+                        title: "还没有盘点",
+                        message: "从已扫描的目录查找仓库，按远端地址合并显示多份克隆。",
+                        action: model.roots.isEmpty ? ("先扫描整个磁盘", { model.scan() }) : ("开始盘点", { model.refreshGit() })
+                    )
+                }
             }
         }
-        .sheet(item: $operation) { operation in
-            GitPreviewSheet(operation: operation)
-        }
+        .background(WorkspaceStyle.canvas)
+        .tint(WorkspaceStyle.accent)
         .onChange(of: sortKey) { _, key in
             descending = key != .name
         }
@@ -113,24 +128,18 @@ struct GitView: View {
     // MARK: - 头部与数字块
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Text("Git 仓库").font(.title2.weight(.semibold))
-            if let inventory = model.inventory {
-                Text("盘点于 \(Format.relative(inventory.generatedAt))")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
+        WorkspaceHeader(.git) {
             if model.isRefreshingGit {
                 ProgressView().controlSize(.small)
-                Text(model.gitProgress ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(model.gitProgress ?? "正在盘点…").lineLimit(1)
+            } else if let inventory = model.inventory {
+                Text("盘点于 \(Format.relative(inventory.generatedAt))")
             }
-            Spacer()
+            Button("磁盘空间") { model.navigate(page: .disk) }
             Button(model.inventory == nil ? "盘点" : "重新盘点") { model.refreshGit() }
-                .disabled(model.isRefreshingGit)
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isRefreshingGit || (model.inventory == nil && model.roots.isEmpty))
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 16)
-        .padding(.bottom, 10)
     }
 
     private func makeGroups(_ inventory: GitInventory) -> [RepoGroup] {
@@ -143,8 +152,9 @@ struct GitView: View {
             stats.live = worktrees.filter(\.exists).count
             stats.missing = worktrees.filter { !$0.exists }.count
             stats.dirty = worktrees.filter { $0.exists && $0.state == .dirty }.count
-            stats.untracked = worktrees.filter { $0.exists && $0.state == .untrackedOnly }.count
-            stats.unpushed = group.clones.reduce(0) { $0 + (($1.unpushedCommits ?? 0) > 0 ? $1.unpushedCommits ?? 0 : 0) }
+            stats.untracked = worktrees.filter { $0.exists && ($0.state == .untrackedOnly || $0.untrackedCount > 0) }.count
+            stats.unpushed = group.clones.reduce(0) { $0 + max(0, $1.unpushedCommits ?? 0) }
+            stats.unknown = worktrees.contains { $0.state == .unknown } || group.clones.contains { $0.error != nil || $0.unpushedCommits == nil }
             stats.idle = worktrees.filter { idle($0) }.count
             stats.last = worktrees.map(\.lastActivity).max() ?? 0
             return RepoGroup(group: group, stats: stats, name: repoName(group))
@@ -162,98 +172,78 @@ struct GitView: View {
         let idle = groups.filter { $0.stats.idle > 0 }.count
         let multi = groups.filter { $0.group.clones.count > 1 }.count
         return HStack(spacing: 10) {
-            gitTile(title: "git 相关总占用", value: Format.bytes(git + wt)) {
-                HStack(spacing: 4) {
-                    Rectangle().fill(Color.purple).frame(width: 7, height: 7)
-                    Text(".git \(Format.bytes(git))")
-                    Text("·").foregroundStyle(.tertiary)
-                    Rectangle().fill(Color.accentColor).frame(width: 7, height: 7)
-                    Text("工作区文件 \(Format.bytes(wt))")
-                }
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Git 总占用").font(.callout).foregroundStyle(.secondary)
+                Text(Format.bytes(git + wt)).font(.title2.bold().monospacedDigit())
+                composition(git: git, worktree: wt)
             }
-            gitTile(title: "仓库 / 克隆 / 工作区", value: "\(groups.count) / \(clones) / \(worktrees)") {
-                Text("同一远端有多份克隆的 \(multi) 个")
-            }
-            gitTile(title: "有未推送提交", value: "\(unpushed)", tint: .orange, action: { toggleFilter(.unpushed) }) {
-                Text("个仓库")
-            }
-            gitTile(title: "建议处理", value: "\(suggest)", action: { toggleFilter(.suggest) }) {
-                Text("失效登记 \(missing) · 21 天没动的 worktree \(idle)")
-            }
+            .frame(minWidth: 205, maxWidth: .infinity, minHeight: 70, alignment: .leading)
+            .padding(14)
+            .gitCard(highlight: true)
+            gitTile("仓库 / 克隆 / 工作区", "\(groups.count) / \(clones) / \(worktrees)", "多份克隆 \(multi)", .multi)
+            gitTile("有未推送提交", "\(unpushed)", "按仓库计数", .unpushed)
+            gitTile("建议处理", "\(suggest)", "失效 \(missing) · 闲置 \(idle)", .suggest)
+                .help("含失效登记或超过 21 天没有活动的干净工作区")
         }
         .padding(.horizontal, 20)
-        .padding(.bottom, 10)
+        .padding(.top, 16)
     }
 
-    private func gitTile<Detail: View>(
-        title: String, value: String, tint: Color = .primary,
-        action: (() -> Void)? = nil, @ViewBuilder detail: () -> Detail
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(tint)
-            detail()
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+    private func gitTile(_ title: String, _ value: String, _ detail: String, _ key: GitFilter) -> some View {
+        Button { toggleFilter(key) } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(title).font(.callout).foregroundStyle(.secondary)
+                Text(value).font(.title2.bold().monospacedDigit())
+                    .foregroundStyle(key == .unpushed && value != "0" ? Color.orange : Color.primary)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+            .padding(14)
+            .gitCard(highlight: filter == key)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-        .contentShape(Rectangle())
-        .onTapGesture { action?() }
+        .buttonStyle(.plain)
+        .accessibilityLabel("筛选\(key.title)，\(title) \(value)，\(detail)")
     }
-
-    // MARK: - 工具行
 
     private func toolbar(_ groups: [RepoGroup]) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             TextField("搜索仓库、路径、分支", text: $query)
                 .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 120, maxWidth: 190)
-
-            HStack(spacing: 1) {
-                ForEach(GitFilter.allCases) { item in
-                    Button { toggleFilter(item) } label: {
-                        HStack(spacing: 3) {
-                            Text(item.title)
-                            Text("\(groups.filter(item.matches).count)")
-                                .foregroundStyle(.tertiary)
-                                .monospacedDigit()
-                        }
-                        .font(.caption.weight(filter == item ? .semibold : .regular))
-                        .foregroundStyle(filter == item ? Color.primary : Color.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(filter == item ? Color(nsColor: .controlBackgroundColor) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                    }
-                    .buttonStyle(.plain)
-                }
+                .frame(minWidth: 132, maxWidth: 240)
+            ViewThatFits(in: .horizontal) {
+                Picker("筛选", selection: $filter) { filters(groups) }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Picker("筛选", selection: $filter) { filters(groups) }
+                    .labelsHidden().fixedSize()
             }
-            .padding(2)
-            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
-
-            Spacer(minLength: 6)
-
-            Text("排序").font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
             Picker("排序", selection: $sortKey) {
                 ForEach(GitSortKey.allCases) { Text($0.title).tag($0) }
             }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            .labelsHidden().fixedSize()
+            Button { descending.toggle() } label: {
+                Image(systemName: descending ? "arrow.down" : "arrow.up")
+            }
+            .help(descending ? "降序，切换为升序" : "升序，切换为降序")
+            Menu {
+                Button("全部展开") { open = Set(groups.map(\.id)) }
+                Button("全部收起") { open.removeAll() }
+            } label: {
+                Image(systemName: "chevron.up.chevron.down")
+            }
             .fixedSize()
-
-            Button(descending ? "降序 ▼" : "升序 ▲") { descending.toggle() }
-                .controlSize(.small)
-                .help("切换升序 / 降序")
-
-            Button("全部展开") { open = Set(groups.map(\.id)) }
-                .controlSize(.small)
-            Button("全部收起") { open.removeAll() }
-                .controlSize(.small)
+            .help("展开或收起全部仓库")
         }
         .padding(.horizontal, 20)
-        .padding(.bottom, 8)
+        .padding(.vertical, 12)
+    }
+
+    private func filters(_ groups: [RepoGroup]) -> some View {
+        ForEach(GitFilter.allCases) { key in
+            Text("\(key.title) \(groups.filter(key.matches).count)").tag(key)
+        }
     }
 
     private func toggleFilter(_ item: GitFilter) {
@@ -282,7 +272,14 @@ struct GitView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 20)
             }
-            .onAppear { scrollToFocus(proxy) }
+            .onAppear {
+                if let returnGroup {
+                    self.returnGroup = nil
+                    proxy.scrollTo(returnGroup, anchor: .top)
+                } else {
+                    scrollToFocus(proxy)
+                }
+            }
             .onChange(of: model.gitFocus) { _, _ in scrollToFocus(proxy) }
             .onChange(of: model.inventory?.generatedAt) { _, _ in scrollToFocus(proxy) }
         }
@@ -295,6 +292,7 @@ struct GitView: View {
             result = result.filter { item in
                 if item.name.lowercased().contains(q) { return true }
                 if item.group.displayURL.lowercased().contains(q) { return true }
+                if item.group.clones.contains(where: { $0.commonDir.lowercased().contains(q) }) { return true }
                 return item.stats.worktrees.contains { worktree in
                     worktree.path.lowercased().contains(q) || (worktree.branch ?? "").lowercased().contains(q)
                 }
@@ -332,9 +330,12 @@ struct GitView: View {
         guard let group = inventory.groups.first(where: { group in
             group.clones.contains { clone in clone.worktrees.contains { $0.path == path } }
         }) else { return }
-        if !filter.matches(RepoGroup(group: group, stats: RepoStats(), name: repoName(group))) || !query.isEmpty {
+        if filter != .all || !query.isEmpty {
             filter = .all
             query = ""
+        }
+        for clone in group.clones where clone.worktrees.contains(where: { $0.path == path && !$0.exists }) {
+            showMissing.insert(clone.commonDir)
         }
         open.insert(group.key)
         Task { @MainActor in
@@ -359,101 +360,88 @@ struct GitView: View {
                         if item.group.clones.count > 1 {
                             cloneHeader(clone, index: index)
                         }
-                        cloneRows(item: item, clone: clone)
+                        cloneRows(clone)
                     }
                 }
             }
         }
-        .background(Color.cardSurface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(isFocused(item) ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: isFocused(item) ? 2 : 1)
-        )
+        .gitCard(highlight: isFocused(item))
     }
 
     private func repoHeader(_ item: RepoGroup, isOpen: Bool) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 14)
-            HStack(spacing: 7) {
-                Text(item.name).font(.body.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                Text(repoSub(item.group)).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            composition(item.stats)
-                .frame(width: 200)
-
-            Text(Format.bytes(item.stats.total))
-                .font(.body.weight(.bold).monospacedDigit())
-                .frame(width: 84, alignment: .trailing)
-
-            HStack(spacing: 3) {
-                Text("\(item.stats.live) 个工作区").font(.caption).foregroundStyle(.secondary)
-                if item.stats.missing > 0 {
-                    Text("+\(item.stats.missing) 失效").font(.caption).foregroundStyle(.tertiary)
-                }
-            }
-            .frame(width: 130, alignment: .leading)
-
-            HStack(spacing: 4) {
-                statusChips(item.stats, cloneCount: item.group.clones.count)
-            }
-            .frame(width: 220, alignment: .leading)
-            .clipped()
-
-            Text(Format.relative(epoch: item.stats.last))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 84, alignment: .trailing)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(isOpen ? Color.primary.opacity(0.08) : Color.primary.opacity(0.04))
-        .contentShape(Rectangle())
-        .onTapGesture {
+        let stats = item.stats
+        return Button {
             if isOpen { open.remove(item.id) } else { open.insert(item.id) }
             model.gitFocus = nil
-        }
-    }
-
-    @ViewBuilder
-    private func statusChips(_ stats: RepoStats, cloneCount: Int) -> some View {
-        if cloneCount > 1 { Tag(text: "\(cloneCount) 份克隆", tint: .purple) }
-        if stats.missing > 0 { Tag(text: "\(stats.missing) 个已失效") }
-        if stats.dirty > 0 { Tag(text: "\(stats.dirty) 个有修改", tint: .orange) }
-        if stats.untracked > 0 { Tag(text: "\(stats.untracked) 个有未跟踪", tint: .blue) }
-        if stats.unpushed > 0 { Tag(text: "\(stats.unpushed) 个未推送", tint: .orange) }
-        if stats.idle > 0 { Tag(text: "\(stats.idle) 个 21 天没动") }
-        if cloneCount <= 1, stats.missing == 0, stats.dirty == 0, stats.untracked == 0, stats.unpushed == 0, stats.idle == 0 {
-            Tag(text: "干净", tint: .green)
-        }
-    }
-
-    private func composition(_ stats: RepoStats) -> some View {
-        let ratio = stats.total > 0 ? Double(stats.git) / Double(stats.total) : 0
-        return VStack(alignment: .leading, spacing: 3) {
-            GeometryReader { proxy in
-                HStack(spacing: 1) {
-                    if stats.git > 0 {
-                        Rectangle().fill(Color.purple).frame(width: Swift.max(2, proxy.size.width * ratio))
-                    }
-                    Rectangle().fill(Color.accentColor)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                    .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 12)
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(item.name, systemImage: "arrow.triangle.branch")
+                        .font(.body.weight(.semibold))
+                    Text(repoSub(item.group)).font(.caption).foregroundStyle(.secondary)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 3))
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(item.group.displayURL)
+                composition(git: stats.git, worktree: stats.worktree)
+                    .frame(width: 193)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(Format.bytes(stats.total)).font(.body.bold().monospacedDigit())
+                    Text(Format.relative(epoch: stats.last)).font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(width: 82, alignment: .trailing)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(item.group.clones.count) 份克隆 · \(stats.live) 个工作区")
+                        .foregroundStyle(.secondary)
+                    Text(statusSummary(stats))
+                        .foregroundStyle(stats.unpushed > 0 || stats.dirty > 0 || stats.unknown ? Color.orange : WorkspaceStyle.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.callout)
+                .frame(width: 184, alignment: .leading)
             }
-            .frame(height: 8)
-            HStack(spacing: 4) {
-                Rectangle().fill(Color.purple).frame(width: 7, height: 7)
-                Text(".git \(Format.bytes(stats.git))").font(.caption2).foregroundStyle(.secondary)
-                Rectangle().fill(Color.accentColor).frame(width: 7, height: 7).padding(.leading, 4)
-                Text("工作区 \(Format.bytes(stats.worktree))").font(.caption2).foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
+            .padding(14)
+            .background(isOpen ? WorkspaceStyle.accent.opacity(0.06) : .clear)
+            .contentShape(Rectangle())
         }
-        .help(".git \(Format.bytes(stats.git))（提交历史，所有工作区共用）+ 工作区文件 \(Format.bytes(stats.worktree))（\(stats.live) 个工作区，不含 .git）")
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen ? "已展开" : "已收起")
+    }
+
+    private func statusSummary(_ stats: RepoStats) -> String {
+        var parts: [String] = []
+        if stats.unpushed > 0 { parts.append("\(stats.unpushed) 个提交未推送") }
+        if stats.dirty > 0 { parts.append("\(stats.dirty) 个有修改") }
+        if stats.untracked > 0 { parts.append("\(stats.untracked) 个有未跟踪") }
+        if stats.missing > 0 { parts.append("\(stats.missing) 个失效") }
+        if stats.idle > 0 { parts.append("\(stats.idle) 个闲置") }
+        if stats.unknown || stats.worktrees.isEmpty { parts.append("状态未知") }
+        return parts.isEmpty ? "工作区干净" : parts.joined(separator: " · ")
+    }
+
+    private func composition(git: Int64, worktree: Int64) -> some View {
+        let ratio = git + worktree > 0 ? Double(git) / Double(git + worktree) : 0
+        return VStack(alignment: .leading, spacing: 5) {
+            GeometryReader { proxy in
+                Capsule()
+                    .fill(worktree > 0 ? Color.blue : .secondary.opacity(0.12))
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(WorkspaceStyle.accent).frame(width: proxy.size.width * ratio)
+                    }
+                    .clipShape(Capsule())
+            }
+            .frame(height: 6)
+            HStack(spacing: 4) {
+                Circle().fill(WorkspaceStyle.accent).frame(width: 6, height: 6)
+                Text(".git \(Format.bytes(git))")
+                Circle().fill(Color.blue).frame(width: 6, height: 6).padding(.leading, 4)
+                Text("工作区 \(Format.bytes(worktree))")
+            }
+            .lineLimit(1).font(.caption).foregroundStyle(.secondary)
+        }
+        .help(".git \(Format.bytes(git))（共享提交历史）+ 工作区文件 \(Format.bytes(worktree))（不含 .git）")
     }
 
     private func isFocused(_ item: RepoGroup) -> Bool {
@@ -483,7 +471,7 @@ struct GitView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private func cloneRows(item: RepoGroup, clone: GitClone) -> some View {
+    private func cloneRows(_ clone: GitClone) -> some View {
         let live = clone.worktrees.filter(\.exists).sorted { lhs, rhs in
             if lhs.isMain != rhs.isMain { return lhs.isMain }
             return lhs.bytes > rhs.bytes
@@ -491,23 +479,6 @@ struct GitView: View {
         let dead = clone.worktrees.filter { !$0.exists }
         let expandedMissing = showMissing.contains(clone.commonDir)
         return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("工作区")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 66)
-                Text("分支").frame(width: 150, alignment: .leading)
-                Text("状态").frame(width: 190, alignment: .leading)
-                Text("大小").frame(width: 90, alignment: .trailing)
-                Text("最近活动").frame(width: 90, alignment: .trailing)
-                Text("").frame(width: 190)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.025))
-
             gitRow(clone)
             ForEach(live) { worktree in
                 worktreeRow(clone: clone, worktree: worktree, main: clone.main)
@@ -520,62 +491,45 @@ struct GitView: View {
                     }
                 }
             }
-            Divider()
         }
+        .controlSize(.small)
     }
 
     private func gitRow(_ clone: GitClone) -> some View {
-        HStack(spacing: 8) {
-            Text(".git")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.purple)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(width: 58, alignment: .leading)
-            HStack(spacing: 5) {
+        HStack(spacing: 10) {
+            Button(".git") { model.reveal(inDisk: clone.commonDir) }
+                .buttonStyle(.link).frame(width: 64, alignment: .leading)
+                .help("在磁盘中查看仓库数据")
+            VStack(alignment: .leading, spacing: 4) {
                 Text(PathUtil.display(clone.commonDir))
-                    .font(.system(size: 12, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text("提交历史，\(clone.worktrees.count) 个工作区共用\(clone.packBytes > 0 ? " · pack \(Format.bytes(clone.packBytes))" : "")\(clone.shallow ? " · 浅克隆" : "")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(1).truncationMode(.middle).help(clone.commonDir)
+                HStack(spacing: 6) {
+                    unpushedTag(clone)
+                    Text(branchSummary(clone)).foregroundStyle(.secondary)
+                }
+                if let error = clone.error { Text(error).foregroundStyle(.orange) }
             }
+            .font(.callout)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(branchSummary(clone))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 150, alignment: .leading)
-                .lineLimit(1)
-            unpushedTag(clone)
-                .frame(width: 190, alignment: .leading)
-            Text(Format.bytes(clone.gitDirBytes))
-                .font(.callout.weight(.semibold).monospacedDigit())
-                .frame(width: 90, alignment: .trailing)
-            Text("")
-                .frame(width: 90)
-            HStack(spacing: 6) {
-                if clone.mainWorktree != nil {
-                    Button("瘦身…") {
-                        operation = .slimClone(commonDir: clone.commonDir, worktree: clone.mainWorktree ?? clone.commonDir)
-                    }
-                    .controlSize(.small)
-                    Button("删除仓库…") {
-                        operation = .deleteClone(commonDir: clone.commonDir, worktree: clone.mainWorktree ?? clone.commonDir)
-                    }
-                    .controlSize(.small)
+            Text(Format.bytes(clone.gitDirBytes)).font(.callout.weight(.semibold).monospacedDigit())
+            HStack {
+                if let worktree = clone.mainWorktree {
+                    Button("瘦身…") { operation = .slimClone(commonDir: clone.commonDir, worktree: worktree) }
+                    Button("删除仓库…") { operation = .deleteClone(commonDir: clone.commonDir, worktree: worktree) }
                 }
             }
-            .frame(width: 190, alignment: .trailing)
+            .frame(width: 155, alignment: .trailing)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(Color.purple.opacity(0.07))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(WorkspaceStyle.accent.opacity(0.04))
     }
 
     private func branchSummary(_ clone: GitClone) -> String {
         var parts: [String] = []
+        parts.append("\(clone.worktrees.count) 个工作区共用")
+        if clone.packBytes > 0 { parts.append("pack \(Format.bytes(clone.packBytes))") }
+        if clone.shallow { parts.append("浅克隆") }
         if clone.localBranches > 0 { parts.append("\(clone.localBranches) 个本地分支") }
         if clone.stashCount > 0 { parts.append("\(clone.stashCount) 个 stash") }
         return parts.joined(separator: " · ")
@@ -590,61 +544,51 @@ struct GitView: View {
         } else if clone.remoteURL == nil {
             Tag(text: "无远端")
         } else {
-            Tag(text: "已全部推送", tint: .green)
+            Tag(text: "已全部推送", tint: WorkspaceStyle.accent)
         }
     }
 
     private func worktreeRow(clone: GitClone, worktree: GitWorktree, main: GitWorktree?) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Text(worktree.isMain ? "主工作区" : "worktree")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(width: 58, alignment: .leading)
-            Text(worktreePath(worktree, main: main))
-                .font(.system(size: 12, design: .monospaced))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(worktree.path)
-            Text(worktree.branch ?? (worktree.detached ? "detached" : "—"))
-                .font(.caption)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(width: 150, alignment: .leading)
-                .help(worktree.branch ?? "")
-            HStack(spacing: 4) {
-                worktreeStateTag(worktree)
-                if idle(worktree) { Tag(text: "21 天没动") }
-                if worktree.locked { Tag(text: "已锁定") }
+                .foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(worktreePath(worktree, main: main))
+                    .lineLimit(1).truncationMode(.middle).help(worktree.path)
+                HStack(spacing: 5) {
+                    Text(worktree.branch ?? (worktree.detached ? "detached" : "—"))
+                        .foregroundStyle(WorkspaceStyle.accent)
+                        .lineLimit(1).truncationMode(.middle).help(worktree.branch ?? "")
+                    worktreeStateTag(worktree)
+                    if idle(worktree) { Tag(text: "21 天没动") }
+                    if worktree.locked { Tag(text: "已锁定") }
+                }
+                if let error = worktree.statusError { Text(error).foregroundStyle(.orange) }
             }
-            .frame(width: 190, alignment: .leading)
-            Text(worktree.exists ? Format.bytes(worktree.bytes) : "—")
-                .font(worktree.exists ? .callout.weight(.semibold).monospacedDigit() : .callout.monospacedDigit())
-                .foregroundStyle(worktree.exists ? .primary : .tertiary)
-                .frame(width: 90, alignment: .trailing)
-            Text(worktree.exists ? Format.relative(epoch: worktree.lastActivity) : "")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 90, alignment: .trailing)
-            HStack(spacing: 6) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(worktree.exists ? Format.bytes(worktree.bytes) : "—").bold().monospacedDigit()
+                if worktree.exists {
+                    Text(Format.relative(epoch: worktree.lastActivity)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
                 if worktree.exists {
                     Button("在磁盘中查看") { model.reveal(inDisk: worktree.path) }
-                        .controlSize(.small)
                     if !worktree.isMain {
                         Button("移除…") {
                             operation = .removeWorktree(commonDir: clone.commonDir, worktree: worktree.path)
                         }
-                        .controlSize(.small)
                     }
                 }
             }
-            .frame(width: 190, alignment: .trailing)
+            .frame(width: 155, alignment: .trailing)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+        .font(.callout)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(model.gitFocus == worktree.path ? WorkspaceStyle.accent.opacity(0.1) : .clear)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func worktreePath(_ worktree: GitWorktree, main: GitWorktree?) -> String {
@@ -657,8 +601,12 @@ struct GitView: View {
     @ViewBuilder
     private func worktreeStateTag(_ worktree: GitWorktree) -> some View {
         switch worktree.state {
-        case .clean: Tag(text: "干净", tint: .green)
-        case .dirty: Tag(text: "\(worktree.modifiedCount) 处修改", tint: .orange)
+        case .clean: Tag(text: "干净", tint: WorkspaceStyle.accent)
+        case .dirty:
+            Tag(text: "\(worktree.modifiedCount) 处修改", tint: .orange)
+            if worktree.untrackedCount > 0 {
+                Tag(text: "\(worktree.untrackedCount) 个未跟踪", tint: .blue)
+            }
         case .untrackedOnly: Tag(text: "\(worktree.untrackedCount) 个未跟踪", tint: .blue)
         case .unknown: Tag(text: "状态未知")
         case .missing: Tag(text: "已失效")
@@ -682,25 +630,18 @@ struct GitView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.caption)
-                .foregroundStyle(.tint)
+                .foregroundStyle(WorkspaceStyle.accent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text("")
-                .frame(width: 150)
-            Text("")
-                .frame(width: 190)
             Text(Format.bytes(dead.reduce(0) { $0 + $1.adminBytes }))
                 .font(.caption.monospacedDigit())
-                .frame(width: 90, alignment: .trailing)
-            Text("")
-                .frame(width: 90)
             HStack {
                 Button("清理登记…") {
                     operation = .pruneWorktrees(commonDir: clone.commonDir)
                 }
                 .controlSize(.small)
             }
-            .frame(width: 190, alignment: .trailing)
+            .frame(width: 155, alignment: .trailing)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -730,28 +671,27 @@ struct GitView: View {
     }
 }
 
-extension GitOperation: Identifiable {
-    public var id: String { kind + ":" + path }
-}
-
-struct GitPreviewSheet: View {
+private struct GitPreview: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     var operation: GitOperation
+    var cancel: () -> Void
+    @State private var failed = false
     @State private var preview: GitActionPreview?
     @State private var mode: DeletionMode = .trash
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(operation.title).font(.title3.weight(.semibold))
+            HStack {
+                Button(action: cancel) { Label("返回仓库", systemImage: "chevron.left") }
+                Text(operation.title).font(.title2.weight(.semibold))
+            }
             Text(PathUtil.display(operation.path))
                 .font(.callout.monospaced())
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .textSelection(.enabled)
             if let preview {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         Text("预计回收 \(Format.bytes(preview.estimatedBytes))").font(.headline)
                         ForEach(preview.blockers, id: \.self) { Label($0, systemImage: "xmark.octagon.fill").foregroundStyle(.red) }
                         ForEach(preview.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
@@ -761,10 +701,10 @@ struct GitPreviewSheet: View {
                         }
                         if !preview.backup.isEmpty {
                             SectionTitle(text: "未跟踪 / 被忽略的内容", detail: "备份 \(Format.bytes(preview.backupBytes))")
-                            ForEach(preview.backup.prefix(40), id: \.path) { entry in
+                            ForEach(preview.backup, id: \.path) { entry in
                                 HStack {
-                                    Tag(text: entry.included ? "备份" : "丢弃", tint: entry.included ? .green : .secondary)
-                                    Text(entry.path).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                                    Tag(text: entry.included ? "备份" : "丢弃", tint: entry.included ? WorkspaceStyle.accent : .secondary)
+                                    Text(entry.path).font(.caption.monospaced()).textSelection(.enabled)
                                     Spacer()
                                     Text(entry.reason).font(.caption).foregroundStyle(.secondary)
                                     Text(Format.bytes(entry.bytes)).font(.caption.monospacedDigit()).frame(width: 70, alignment: .trailing)
@@ -772,7 +712,8 @@ struct GitPreviewSheet: View {
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .gitCard()
                 }
                 if case .pruneWorktrees = operation {} else {
                     Picker("删除方式", selection: $mode) {
@@ -780,32 +721,42 @@ struct GitPreviewSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 280)
+                    if mode == .delete {
+                        Label("直接删除后无法从废纸篓恢复。", systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.orange)
+                    }
                 }
+            } else if failed {
+                Text("无法读取仓库状态，请返回后重新盘点。").foregroundStyle(.orange)
+                Spacer()
             } else {
                 HStack { ProgressView().controlSize(.small); Text("正在读取仓库最新状态…").foregroundStyle(.secondary) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("执行") {
-                    guard let preview else { return }
+                Button("取消") { cancel() }.keyboardShortcut(.cancelAction)
+                Button(preview?.canExecute == false ? "无法执行" : "确认执行") {
+                    guard let preview, preview.canExecute, preview.operation == operation else { return }
                     model.execute(CleanupPlan(title: preview.title, items: [PlanItem(
-                        id: "git:" + operation.id, title: preview.title + " " + PathUtil.display(operation.path), ruleID: nil,
+                        id: "git:" + operation.kind + ":" + operation.path, title: preview.title + " " + PathUtil.display(operation.path), ruleID: nil,
                         action: .git(operation), estimatedBytes: preview.estimatedBytes, risk: .review,
                         reason: preview.steps.joined(separator: "；"), alwaysDelete: false
                     )]), mode: mode)
-                    dismiss()
+                    cancel()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!(preview?.canExecute ?? false))
             }
         }
         .padding(22)
-        .frame(width: 720, height: 560)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task {
             mode = model.deletionMode()
-            preview = await model.gitPreview(operation)
+            let result = await model.gitPreview(operation)
+            guard !Task.isCancelled else { return }
+            preview = result
+            failed = result == nil
         }
     }
 }

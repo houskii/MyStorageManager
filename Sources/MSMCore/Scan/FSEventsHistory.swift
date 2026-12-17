@@ -8,6 +8,7 @@ public enum FSEventsHistory {
         public var path: String
         /// 事件被合并或丢失，需要递归重扫该目录。
         public var recursive: Bool
+        public var dropped: Bool = false
     }
 
     public struct Result: Sendable {
@@ -31,11 +32,54 @@ public enum FSEventsHistory {
         return CFUUIDCreateString(nil, uuid) as String?
     }
 
+    struct RawEvent {
+        let path: String
+        let flags: UInt32
+    }
+
     private final class Collector {
-        var changes: [String: Bool] = [:]
-        var requiresFull = false
-        var count = 0
+        var events: [RawEvent] = []
         let done = DispatchSemaphore(value: 0)
+    }
+
+    /// 先合并同路径的标志，再按组件去掉递归扫描已覆盖的子项。
+    /// 丢失信号即使没有路径、落在订阅范围的上级，或者与 HistoryDone 同批，也不能忽略。
+    static func reduce(_ events: [RawEvent], under paths: [String]) -> Result {
+        var flagsByPath = [String: UInt32]()
+        var full = false
+        var count = 0
+        let recursiveMask = mustScanSubDirs | userDropped | kernelDropped
+        for event in events {
+            let flags = event.flags
+            if flags & (eventIDsWrapped | rootChanged) != 0 { full = true }
+            if flags & historyDone != 0 && flags & recursiveMask == 0 { continue }
+            count += 1
+            guard event.path.hasPrefix("/") else { full = true; continue }
+            let path = PathUtil.normalize(event.path)
+            if flags & recursiveMask != 0 && !paths.contains(where: { PathUtil.isAncestor($0, of: path) }) {
+                full = true
+            }
+            flagsByPath[path, default: 0] |= flags
+        }
+        let recursive = Set(flagsByPath.compactMap { $0.value & recursiveMask == 0 ? nil : $0.key })
+        let changes = flagsByPath.compactMap { path, flags -> Change? in
+            guard !covered(path, by: recursive, includingSelf: false) else { return nil }
+            return Change(path: path, recursive: recursive.contains(path), dropped: flags & (userDropped | kernelDropped) != 0)
+        }
+        return Result(changes: changes, requiresFullRescan: full, eventCount: count)
+    }
+
+    static func covered(_ path: String, by roots: Set<String>, includingSelf: Bool = true) -> Bool {
+        guard !roots.isEmpty else { return false }
+        if includingSelf && roots.contains(path) { return true }
+        var p = path
+        while p != "/" {
+            let parent = PathUtil.parent(p)
+            if parent == p || parent.isEmpty { return false }
+            if roots.contains(parent) { return true }
+            p = parent
+        }
+        return false
     }
 
     /// `received` 在等待期间约每 0.5 秒回报一次已收到的事件数（变更多时这一步可能要几十秒）。
@@ -54,21 +98,13 @@ public enum FSEventsHistory {
             guard let info else { return }
             let collector = Unmanaged<Collector>.fromOpaque(info).takeUnretainedValue()
             let paths = unsafeBitCast(eventPaths, to: NSArray.self)
+            var finished = false
             for index in 0..<count {
                 let flags = eventFlags[index]
-                if flags & FSEventsHistory.historyDone != 0 {
-                    collector.done.signal()
-                    continue
-                }
-                if flags & (FSEventsHistory.eventIDsWrapped | FSEventsHistory.rootChanged) != 0 {
-                    collector.requiresFull = true
-                }
-                guard let raw = paths[index] as? String else { continue }
-                let recursive = flags & (FSEventsHistory.mustScanSubDirs | FSEventsHistory.userDropped | FSEventsHistory.kernelDropped) != 0
-                let path = PathUtil.normalize(raw)
-                collector.changes[path] = (collector.changes[path] ?? false) || recursive
-                collector.count += 1
+                collector.events.append(RawEvent(path: paths[index] as? String ?? "", flags: flags))
+                if flags & FSEventsHistory.historyDone != 0 { finished = true }
             }
+            if finished { collector.done.signal() }
         }
         let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer)
         guard let stream = FSEventStreamCreate(
@@ -92,18 +128,14 @@ public enum FSEventsHistory {
         var finished = false
         while !finished, Date() < deadline {
             finished = collector.done.wait(timeout: .now() + min(0.5, max(0.01, deadline.timeIntervalSinceNow))) == .success
-            if !finished, let received { received(queue.sync { collector.count }) }
+            if !finished, let received { received(queue.sync { collector.events.count }) }
         }
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
+        // 超时也要等正在执行的回调退出，其 context 使用了 passUnretained。
+        let events = queue.sync { collector.events }
         guard finished else { return nil }
-        return queue.sync {
-            Result(
-                changes: collector.changes.map { Change(path: $0.key, recursive: $0.value) },
-                requiresFullRescan: collector.requiresFull,
-                eventCount: collector.count
-            )
-        }
+        return reduce(events, under: paths)
     }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum Decision: String, Codable, Sendable {
@@ -65,9 +66,9 @@ public struct RuleEngine {
         rulesCovering(path: rawPath, in: ruleTargets())
     }
 
-    /// 所有规则及其展开后的目标路径。展开通配要读目录，批量查询时先算一次再传给 `rulesCovering(path:in:)`。
+    /// 已启用规则及其展开后的目标路径。展开通配要读目录，批量查询时先算一次再传给 `rulesCovering(path:in:)`。
     public func ruleTargets() -> [(rule: CleanupRule, roots: [String])] {
-        effectiveRules().map { ($0, targetRoots(of: $0)) }
+        effectiveRules().filter(\.enabled).map { ($0, targetRoots(of: $0)) }
     }
 
     public func rulesCovering(path rawPath: String, in targets: [(rule: CleanupRule, roots: [String])]) -> [CleanupRule] {
@@ -127,6 +128,12 @@ public struct RuleEngine {
 
     public func evaluate(_ rule: CleanupRule, references: ReferenceIndex? = nil) -> RuleEvaluation {
         let protected = ProtectedPaths(config: engine.config)
+        if !rule.isCustom, let raw = rule.profilePath, raw.hasPrefix("~/") {
+            let path = PathUtil.normalize(raw)
+            if FileStat.realPath(path).map(PathUtil.normalize) != path {
+                return RuleEvaluation(rule: rule, candidates: [], note: "目录不存在或指向其他位置")
+            }
+        }
         var evaluation: RuleEvaluation
         switch rule.target {
         case .paths(let patterns):
@@ -244,13 +251,32 @@ public struct RuleEngine {
         return RuleEvaluation(rule: rule, candidates: result, note: items.isEmpty ? "本机没有匹配的版本目录" : nil)
     }
 
+    /// AI 工具目录可能混有任务工作区和会话。仅接受直接子级、未打开的单链接缓存文件。
+    /// 查询失败也保留。只读元数据，不打开文件或递归进入任务目录。
+    static func idleCacheFile(_ path: String, cutoff: Int64) -> Bool {
+        let name = PathUtil.lastComponent(path).lowercased()
+        let reserved = ["auth", "token", "credential", "secret", "config", "setting", "history",
+                        "session", "conversation", "memory", "memories", "task", "lock", "active"]
+        guard !name.hasPrefix("."), !reserved.contains(where: name.contains),
+              FileStat.realPath(path).map(PathUtil.normalize) == path else { return false }
+        var info = stat()
+        guard Darwin.lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_mtimespec.tv_sec > 0, info.st_mtimespec.tv_sec <= cutoff,
+              !FileStat.exists(path + ".lock") else { return false }
+        var pid: pid_t = 0
+        return proc_listpidspath(UInt32(PROC_ALL_PIDS), 0, path, 0, &pid, Int32(MemoryLayout<pid_t>.stride)) == 0
+    }
+
     private func evaluateAged(_ rule: CleanupRule, target: AgedTarget) -> RuleEvaluation {
         let cutoff = Int64(Date().timeIntervalSince1970) - Int64(target.olderThanDays) * 86_400
         var result: [RuleCandidate] = []
+        let cacheOnly = rule.isAICache
         for parent in target.parents.flatMap({ PathUtil.expandGlob($0) }) {
+            if cacheOnly && FileStat.realPath(parent).map(PathUtil.normalize) != parent { continue }
             for name in listNames(parent) {
                 if let pattern = target.namePattern, fnmatch(pattern, name, 0) != 0 { continue }
                 let path = PathUtil.join(parent, name)
+                if cacheOnly && !Self.idleCacheFile(path, cutoff: cutoff) { continue }
                 let size = sizeOf(path)
                 let stale = size.newest <= cutoff || target.olderThanDays == 0
                 result.append(RuleCandidate(
@@ -316,7 +342,7 @@ public struct RuleEngine {
                 let groups = Dictionary(grouping: evaluation.removable, by: { PathUtil.parent($0.path) })
                 for (parent, candidates) in groups {
                     var allowWhole = false
-                    if case .aged = rule.target {
+                    if case .aged = rule.target, !rule.isAICache, rule.id != "homebrew.downloads" {
                         allowWhole = protected.protectingPath(for: parent) == nil
                     }
                     result.append(CleanupFolder(
@@ -332,6 +358,27 @@ public struct RuleEngine {
         return result.sorted { lhs, rhs in
             if lhs.wholeBytes != rhs.wholeBytes { return lhs.wholeBytes > rhs.wholeBytes }
             return lhs.path < rhs.path
+        }
+    }
+
+    /// 预览期间规则可能被关闭，或原本闲置的工具缓存已被使用。执行前再次检查。
+    public func isCurrent(_ plan: CleanupPlan) -> Bool {
+        let rules = effectiveRules().filter(\.enabled)
+        return plan.items.allSatisfy { item in
+            guard let rule = rules.first(where: { $0.id == item.ruleID }) else { return false }
+            if !rule.isCustom, let raw = rule.profilePath {
+                let path = PathUtil.normalize(raw)
+                guard FileStat.realPath(path).map(PathUtil.normalize) == path else { return false }
+            }
+            guard rule.isAICache else { return true }
+            guard case .aged(let target) = rule.target, let pattern = target.namePattern,
+                  case .removeChildren(let parent, let children) = item.action,
+                  target.parents.map(PathUtil.normalize).contains(parent), !children.isEmpty else { return false }
+            let cutoff = Int64(Date().timeIntervalSince1970) - Int64(target.olderThanDays) * 86_400
+            return children.allSatisfy { path in
+                PathUtil.parent(path) == parent && fnmatch(pattern, PathUtil.lastComponent(path), 0) == 0
+                    && Self.idleCacheFile(path, cutoff: cutoff)
+            }
         }
     }
 
@@ -375,7 +422,7 @@ public struct RuleEngine {
     /// 把评估结果中“清理”的候选转换成清理计划。
     public func plan(from evaluations: [RuleEvaluation], only paths: Set<String>? = nil) -> CleanupPlan {
         var items: [PlanItem] = []
-        for evaluation in evaluations {
+        for evaluation in evaluations where evaluation.rule.enabled {
             let rule = evaluation.rule
             if case .command(let command) = rule.target {
                 guard evaluation.candidates.contains(where: { $0.decision == .remove }) else { continue }

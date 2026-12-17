@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 /// 唯一的本地数据库：目录树缓存、扫描快照、清理记录都在这里。
 public final class Store: @unchecked Sendable {
@@ -87,6 +88,47 @@ public final class Store: @unchecked Sendable {
           PRIMARY KEY(session, path)
         ) WITHOUT ROWID;
 
+        CREATE TABLE IF NOT EXISTS scan_pending(
+          root TEXT PRIMARY KEY,
+          reason TEXT NOT NULL,
+          started_at REAL NOT NULL,
+          stage INTEGER,
+          anchor INTEGER,
+          policy TEXT,
+          uuid TEXT,
+          device INTEGER
+        ) WITHOUT ROWID;
+
+        CREATE TABLE IF NOT EXISTS scan_policy(
+          root TEXT PRIMARY KEY,
+          policy TEXT NOT NULL
+        ) WITHOUT ROWID;
+
+        -- 旧快照没有 index 行，绝不能用当前缓存补齐其文件。
+        CREATE TABLE IF NOT EXISTS snapshot_index(
+          session INTEGER PRIMARY KEY,
+          root INTEGER NOT NULL,
+          directory_min INTEGER NOT NULL,
+          file_min INTEGER NOT NULL,
+          full_paths TEXT NOT NULL,
+          volume_uuid TEXT
+        );
+        CREATE INDEX IF NOT EXISTS snapshot_by_root ON snapshot_index(root, session);
+
+        -- 同一根下的半开区间 [first, stop)。stop 是删除或下一版的标记。
+        CREATE TABLE IF NOT EXISTS snapshot_version(
+          root INTEGER NOT NULL,
+          path INTEGER NOT NULL,
+          first INTEGER NOT NULL,
+          stop INTEGER,
+          kind INTEGER NOT NULL,
+          depth INTEGER NOT NULL,
+          bytes INTEGER NOT NULL,
+          files INTEGER NOT NULL,
+          PRIMARY KEY(root, path, first)
+        ) WITHOUT ROWID;
+        CREATE UNIQUE INDEX IF NOT EXISTS snapshot_current ON snapshot_version(root, path) WHERE stop IS NULL;
+
         CREATE TABLE IF NOT EXISTS cleanup_run(
           id INTEGER PRIMARY KEY,
           started_at REAL NOT NULL,
@@ -172,6 +214,16 @@ public final class Store: @unchecked Sendable {
                     """, [item.session, pathID, depth, node.node.totalBytes, node.node.totalFiles, NodeFlags.skipped.rawValue])
                 }
             }
+        }
+    }
+}
+
+extension SQLiteDatabase {
+    /// 缓存和快照也会由清理模块单独写入。扫描期间加入外层事务，任何错误均向外抛出。
+    func scanWrite<T>(_ body: () throws -> T) throws -> T {
+        try sync {
+            if sqlite3_get_autocommit(handle) == 0 { return try body() }
+            return try transaction(body)
         }
     }
 }

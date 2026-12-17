@@ -1,4 +1,6 @@
-# MyStorageManager 设计说明
+# MyStorageManager 早期设计说明
+
+本文记录 0.1 的设计取舍与当时的测量结果。0.2 的界面、扫描策略、快照格式和命令行用法见 [README](../README.md)。
 
 本机磁盘扫描与清理工具，以 LumaSweeper 为基准从零实现，重点解决它的四个痛点。代码分三层：
 

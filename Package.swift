@@ -11,6 +11,7 @@ let package = Package(
         .executable(name: "msm", targets: ["msm"]),
         .library(name: "MSMCore", targets: ["MSMCore"])
     ],
+    dependencies: [.package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1")],
     targets: [
         .target(
             name: "MSMCore",
@@ -24,9 +25,9 @@ let package = Package(
         ),
         .executableTarget(
             name: "MyStorageManager",
-            dependencies: ["MSMCore"],
+            dependencies: ["MSMCore", .product(name: "Sparkle", package: "Sparkle")],
             swiftSettings: swift5,
-            linkerSettings: [.linkedFramework("AppKit")]
+            linkerSettings: [.linkedFramework("AppKit"), .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(
             name: "MSMCoreTests",

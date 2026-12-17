@@ -87,8 +87,51 @@ enum Out {
             error("需要确认，但当前不是交互终端；如确认执行请加 --yes")
             return false
         }
-        print(question + " [y/N] ", terminator: "")
+        FileHandle.standardError.write(Data((question + " [y/N] ").utf8))
         let answer = readLine()?.trimmingCharacters(in: .whitespaces).lowercased()
         return answer == "y" || answer == "yes"
+    }
+}
+
+extension Arguments {
+    func validate(_ command: String) throws {
+        let allowed: Set<String>
+        let count: ClosedRange<Int>
+        switch command {
+        case "ls": allowed = ["--live", "--top"]; count = 1...2
+        case "history": allowed = ["--list", "--limit"]; count = 1...1
+        case "sessions": allowed = ["--root", "--limit"]; count = 1...1
+        case "scan": allowed = ["--full"]; count = 1...Int.max
+        case "autopilot": allowed = ["--root", "--scan"]; count = 1...1
+        case "report": allowed = ["--root", "--from", "--days", "--rules"]; count = 1...1
+        case "rules":
+            allowed = positional.count > 1 ? [] : ["--all", "--id"]
+            count = positional.dropFirst().first == "set" ? 4...Int.max : 1...1
+        case "clean":
+            allowed = ["--path", "--rule", "--dry-run", "--yes", "--trash", "--delete"]
+            count = 1...1
+            if values("--path").isEmpty && values("--rule").isEmpty { throw SnapshotQueryError.invalid("需要 --rule 或 --path") }
+        case "ai": allowed = has("--list") ? ["--list"] : ["--prompt"]; count = has("--list") ? 1...1 : 2...2
+        case "git":
+            switch positional.dropFirst().first {
+            case "run": allowed = ["--yes", "--trash", "--delete"]; count = 4...4
+            case "preview": allowed = []; count = 4...4
+            default: allowed = ["--all", "--refresh"]; count = 1...1
+            }
+            if positional.count >= 3 && !["prune", "remove", "delete", "slim"].contains(positional[2]) {
+                throw SnapshotQueryError.invalid("未知 git 操作")
+            }
+        default: allowed = []; count = 1...2
+        }
+        guard count.contains(positional.count), !positional.contains(where: { $0.hasPrefix("-") || $0.isEmpty }),
+              flags.isSubset(of: allowed.union(["--json"]).subtracting(Self.valued)),
+              Set(options.keys).isSubset(of: allowed.intersection(Self.valued)),
+              !options.values.joined().contains(where: { $0.isEmpty || $0.hasPrefix("--") }),
+              !(has("--trash") && has("--delete")), !(value("--days") != nil && value("--from") != nil) else {
+            throw SnapshotQueryError.invalid("参数无效，请查看 msm \(command) --help")
+        }
+        for key in ["--limit", "--top", "--days", "--from"] where value(key) != nil {
+            if (int(key) ?? 0) <= 0 { throw SnapshotQueryError.invalid("\(key) 必须是正整数") }
+        }
     }
 }

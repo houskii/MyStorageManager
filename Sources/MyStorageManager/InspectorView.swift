@@ -4,14 +4,15 @@ import SwiftUI
 /// 磁盘页右侧检查器：结论优先。多选只列最大的几项；单选按 AI → 仓库 → .git → 规则 → 无结论展开。
 struct InspectorView: View {
     @Environment(AppModel.self) private var model
-    var listing: DiskListing
+    var selectedRows: [DiskRow]
+    var period: DiskPeriod
+    var lines: [DiskLine]
+    var locate: (String) -> Void
+    var close: () -> Void
 
     @State private var expanded = false
     @State private var pendingPlan: CleanupPlan?
-
-    private var selectedRows: [DiskRow] {
-        listing.rows.filter { model.diskSelection.contains($0.path) }
-    }
+    @State private var history: [CleanupHistoryHit] = []
 
     private var focusRow: DiskRow? {
         selectedRows.count == 1 ? selectedRows[0] : nil
@@ -21,6 +22,16 @@ struct InspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 11) {
+                Text("目录详情").fontWeight(.semibold)
+                Spacer()
+                Button("定位") { locate(focusPath) }.disabled(focusRow == nil).foregroundStyle(DiskStyle.accent)
+                Button { move(-1) } label: { Image(systemName: "chevron.up") }.help("上一项")
+                Button { move(1) } label: { Image(systemName: "chevron.down") }.help("下一项")
+                Button(action: close) { Image(systemName: "xmark") }.help("关闭详情")
+            }.font(.system(size: 12)).buttonStyle(.plain).padding(.horizontal, 15)
+                .frame(height: 33).background(.secondary.opacity(0.05))
+            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if selectedRows.count > 1 {
@@ -28,7 +39,7 @@ struct InspectorView: View {
                     } else if let row = focusRow {
                         single(row)
                     } else {
-                        Text("未选中")
+                        Text("点击目录的占用或变化查看详情")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -37,7 +48,7 @@ struct InspectorView: View {
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let row = focusRow {
+            if let row = focusRow, !period.historical, !row.removed {
                 Divider()
                 HStack(spacing: 6) {
                     Button("在 Finder 中显示") { model.reveal(row.path) }
@@ -49,22 +60,44 @@ struct InspectorView: View {
                 .padding(12)
             }
         }
-        .background(.background)
-        .task(id: focusPath) {
+        .background(WorkspaceStyle.paper)
+        .task(id: "\(focusPath)|\(model.runs.first?.id ?? 0)|\(period.to?.id ?? 0)") {
+            expanded = false
+            history = []
+            guard !period.historical, focusRow?.removed == false else { return }
             if let row = focusRow, let repo = model.repository(containing: row.path), repo.worktree.path != row.path {
-                model.loadGitStatuses(for: listing.path)
+                model.loadGitStatuses(for: PathUtil.parent(row.path))
                 model.loadIgnoreSource(for: row.path, repoRoot: repo.worktree.path)
             }
+            guard !focusPath.isEmpty, let store = model.readerCleanups else { return }
+            let path = focusPath
+            let hits = await Task.detached {
+                let completed = Set(((try? store.runs(limit: -1)) ?? []).filter { !$0.isRunning }.map(\.id))
+                let all = ((try? store.history(for: path)) ?? []).filter {
+                    $0.relation != .contains && $0.removedBytes > 0 && completed.contains($0.runID)
+                }
+                return all.filter { hit in
+                    !all.contains { $0.runID == hit.runID && PathUtil.isAncestor($0.path, of: hit.path) }
+                }
+            }.value
+            if !Task.isCancelled { history = hits }
         }
         .sheet(item: Binding(get: { pendingPlan.map(PlanBox.init) }, set: { pendingPlan = $0?.plan })) { box in
             PlanConfirmSheet(plan: box.plan)
         }
     }
 
+    private func move(_ step: Int) {
+        let index = (lines.firstIndex { $0.id == focusPath } ?? (step > 0 ? -1 : lines.count)) + step
+        guard lines.indices.contains(index) else { return }
+        model.diskSelection = [lines[index].id]
+        locate(lines[index].id)
+    }
+
     // MARK: - 多选
 
     private var multiSelection: some View {
-        let rows = selectedRows.sorted { $0.bytes > $1.bytes }
+        let rows = selectedRows.filter { r in !selectedRows.contains { PathUtil.isAncestor($0.path, of: r.path) } }.sorted { $0.bytes > $1.bytes }
         let total = rows.reduce(0) { $0 + $1.bytes }
         let aiDone = rows.filter { model.aiResults[$0.path] != nil }.count
         let allCustom = rows.allSatisfy { model.isCustom($0.path) }
@@ -95,102 +128,73 @@ struct InspectorView: View {
                 }
             }
 
-            Button("按整个文件夹清理这 \(rows.count) 项…") {
-                pendingPlan = wholePlan(rows)
-            }
-            .buttonStyle(.borderedProminent)
-
-            HStack(spacing: 6) {
+            Button("复制路径") { model.copy(rows.map(\.path).joined(separator: "\n")) }
+            if !period.historical && !selectedRows.contains(where: \.removed) {
                 Button("AI 分析 \(rows.count) 项") { rows.forEach { model.analyze(path: $0.path) } }
-                    .controlSize(.small)
-                Button("复制路径") { model.copy(rows.map(\.path).joined(separator: "\n")) }
-                    .controlSize(.small)
-                Button(allCustom ? "移出自定义清理项" : "加入自定义清理项") {
-                    rows.forEach { model.toggleCustom($0.path) }
+                if rows.allSatisfy({ !$0.isSkipped && $0.name != ".git" && model.aiResults[$0.path]?.reply.verdict != .forbid }) {
+                    if rows.allSatisfy(\.isDirectory) {
+                        Button(allCustom ? "移出自定义清理项" : "加入自定义清理项") {
+                            rows.filter { model.isCustom($0.path) == allCustom }.forEach { model.toggleCustom($0.path) }
+                        }
+                    }
+                    Button("手动清理这 \(rows.count) 项…") { pendingPlan = model.diskPlan(rows) }
                 }
-                .controlSize(.small)
             }
         }
     }
-
-    // MARK: - 单选
 
     @ViewBuilder
     private func single(_ row: DiskRow) -> some View {
-        header(row)
-        conclusion(row)
-        gitCard(row)
-    }
-
-    private func header(_ row: DiskRow) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(row.name)
-                .font(.title3.weight(.bold))
-                .lineLimit(2)
-            Text(PathUtil.display(row.path))
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(row.path)
-            // 每一块整体换行，不在数字中间折断（窄检查器里「−28.5 GB −19%」曾被拆成三行）。
-            WrapLayout(spacing: 4, lineSpacing: 3) {
-                Text(Format.bytes(row.bytes)).font(.callout.weight(.semibold)).monospacedDigit().fixedSize()
-                if row.isSkipped || row.hiddenSkipped > 0 || (row.delta ?? 0) != 0 || row.isNew {
-                    HStack(spacing: 4) {
-                        Text("· 较上次快照")
-                        deltaText(row)
-                    }
-                    .fixedSize()
-                }
-                if row.hiddenSkipped > 0, !row.isSkipped {
-                    Button("另有 \(Format.bytes(row.hiddenSkipped)) 未授权跳过") { model.focusPermissionSettings() }
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .help("这次扫描没有完全磁盘访问权限，其中这部分没有扫到，不计入变化；点击去授权")
-                        .fixedSize()
-                }
-                Text("· \(Format.relative(epoch: row.newest))修改").fixedSize()
-                if model.isCustom(row.path) {
-                    HStack(spacing: 4) {
-                        Text("·")
-                        Tag(text: "自定义清理项", tint: .orange)
-                    }
-                    .fixedSize()
-                }
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func deltaText(_ row: DiskRow) -> some View {
-        if row.isSkipped {
-            Button("未授权跳过") { model.focusPermissionSettings() }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("这次扫描没有完全磁盘访问权限，跳过了它；点击去授权")
-        } else if let delta = row.delta {
-            let percent = Format.changePercent(delta, from: row.percentBase)
-                .map { " " + $0 } ?? ""
-            Text((delta > 0 ? "+" + Format.bytes(delta) : (delta < 0 ? "−" + Format.bytes(-delta) : "—")) + percent)
-                .foregroundStyle(delta > 0 ? Color.red : (delta < 0 ? Color.green : Color.secondary))
-                .monospacedDigit()
-                .help("和 \(model.baselineLabel) 的快照比")
-        } else if row.isNew {
-            HStack(spacing: 4) {
-                Text("+" + Format.bytes(row.bytes) + " " + (Format.changePercent(row.bytes, from: nil) ?? ""))
-                    .foregroundStyle(Color.red)
-                    .monospacedDigit()
-                Tag(text: "新", tint: .orange)
-            }
-                .help("上次快照里没有，现在 ≥ \(Format.bytes(model.config.snapshotMinBytes))")
+        HStack(spacing: 9) {
+            Image(systemName: row.isDirectory ? "folder.fill" : "doc.fill")
+                .font(.system(size: 23)).foregroundStyle(DiskStyle.tone(row.name).gradient)
+            Text(row.name).font(.system(size: 18, weight: .bold)).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            let watched = model.isWatched(row.path)
+            Button { model.toggleWatch(row.path) } label: {
+                Image(systemName: watched ? "star.fill" : "star").foregroundStyle(watched ? Color.orange : Color.secondary)
+            }.buttonStyle(.plain).help(watched ? "取消关注" : "加入我的关注")
+        }.padding(.top, 6)
+        Text(row.path).font(.system(size: 11)).foregroundStyle(.secondary)
+            .lineLimit(2).truncationMode(.middle).textSelection(.enabled).help(row.path)
+        HStack(spacing: 5) {
+            Text(row.isSkipped ? "—" : Format.bytes(row.bytes)).fontWeight(.semibold)
+            Spacer(minLength: 0)
+            Text(period.title).foregroundStyle(.secondary).font(.caption)
+            DiskDelta(row: row)
+        }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).padding(.vertical, 5)
+        Divider()
+        HStack {
+            Text("全盘净变化 " + (period.net.map(DiskPeriod.signed) ?? "—"))
+            Spacer()
+            Text("占比 " + DiskPeriod.percent(DiskPeriod.contribution(row.delta, net: period.net)))
+        }.font(.system(size: 11)).foregroundStyle(.secondary)
+        if row.hiddenSkipped > 0 { Text("变化已扣除跳过的 \(Format.bytes(row.hiddenSkipped))").font(.caption) }
+        if row.removed {
+            Text("该路径在终点快照中已不存在。").foregroundStyle(.secondary)
+        } else if period.historical {
+            Text("历史快照只供查看。退出对比后可操作当前目录。").foregroundStyle(.secondary)
+        } else if row.isSkipped {
+            Button("未采集，查看权限和排除设置") { model.focusPermissionSettings() }
         } else {
-            Text("—")
-                .foregroundStyle(.secondary)
-                .help("小于快照阈值，或变化不到 1 MB")
+            if let advice = model.advice, advice.session.id == period.to?.id, advice.from == period.from?.id,
+               let evidence = advice.evidence.first(where: { $0.path == row.path }) {
+                Text(evidence.suggestion).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            conclusion(row)
+            gitCard(row)
+            InspectorCard(title: "清理历史") {
+                if let latest = history.max(by: { $0.date < $1.date }) {
+                    HStack {
+                        Text("累计 \(Set(history.map(\.runID)).count) 次")
+                        Spacer()
+                        Text(Format.bytes(history.reduce(0) { $0 + $1.removedBytes }))
+                    }.fontWeight(.semibold)
+                    Text("最近一次  " + Format.dateTime(latest.date)).font(.caption).foregroundStyle(.secondary)
+                } else { Text("暂无实测移除记录").foregroundStyle(.secondary) }
+                Button("查看清理记录  →") { model.navigate(page: .history) }.buttonStyle(.link)
+            }
         }
     }
 
@@ -200,12 +204,12 @@ struct InspectorView: View {
         let ai = model.aiResults[path]
         let repo = model.repository(containing: path)
         let isRepoRoot = repo?.worktree.path == path
-        let isGitData = row.name == ".git" || model.gitStatus(for: path, in: listing.path)?.state == .repoData
+        let isGitData = row.name == ".git" || model.gitStatus(for: path, in: PathUtil.parent(row.path))?.state == .repoData
         let folder = model.ruleFolders.first { $0.path == path }
         let inside = model.ruleFolders.filter { PathUtil.isAncestor(path, of: $0.path) }
         let running = model.aiRunning[path] != nil
 
-        InspectorCard(title: "结论") {
+        InspectorCard(title: "清理建议") {
             if running {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -214,7 +218,7 @@ struct InspectorView: View {
             } else if let ai {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 8) {
-                        VerdictTag(verdict: ai.reply.verdict, large: true)
+                        Tag(text: ai.reply.verdict.title, tint: .indigo)
                         // 没展开时最多两行；旧结果或模型没守住字数时也不会撑满右侧。
                         Text(ai.reply.summary)
                             .font(.system(size: 14))
@@ -256,7 +260,7 @@ struct InspectorView: View {
                     HStack(alignment: .top, spacing: 8) {
                         Tag(text: repo.worktree.isMain ? "git" : "worktree", tint: .purple)
                         let dirty = repo.worktree.modifiedCount + repo.worktree.untrackedCount > 0
-                        Tag(text: dirty ? "有修改" : "干净", tint: dirty ? .orange : .green)
+                        Tag(text: dirty ? "有修改" : "干净", tint: dirty ? .orange : .blue)
                         Text(repoSuggestion(repo))
                             .font(.system(size: 14))
                             .fixedSize(horizontal: false, vertical: true)
@@ -421,7 +425,7 @@ struct InspectorView: View {
     @ViewBuilder
     private func gitCard(_ row: DiskRow) -> some View {
         if let repo = model.repository(containing: row.path), repo.worktree.path != row.path,
-           let status = model.gitStatus(for: row.path, in: listing.path) ?? (row.name == ".git" ? GitEntryStatus(state: .repoData) : nil) {
+           let status = model.gitStatus(for: row.path, in: PathUtil.parent(row.path)) ?? (row.name == ".git" ? GitEntryStatus(state: .repoData) : nil) {
             InspectorCard(title: "GIT") {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .top, spacing: 6) {
@@ -458,7 +462,7 @@ struct InspectorView: View {
         switch status.state {
         case .modified: .orange
         case .untracked: .blue
-        case .ignored: .green
+        case .ignored: .blue
         case .repoData: .secondary
         }
     }
@@ -480,14 +484,6 @@ struct InspectorView: View {
         }
     }
 
-    private func wholePlan(_ rows: [DiskRow]) -> CleanupPlan {
-        CleanupPlan(title: "按整个文件夹清理", items: rows.map { row in
-            PlanItem(
-                id: "path:" + row.path, title: row.name, ruleID: nil, action: .removePath(row.path),
-                estimatedBytes: row.bytes, risk: .review, reason: "在磁盘页选择", alwaysDelete: false
-            )
-        })
-    }
 }
 
 private struct InspectorCard<Content: View>: View {

@@ -16,6 +16,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollViewReader { proxy in
             Form {
+                UpdateSettings()
                 Section("AI 分析") {
                 Picker("后端", selection: binding(\.ai.backend)) {
                     ForEach(AIConfig.Backend.allCases, id: \.self) { backend in
@@ -43,7 +44,7 @@ struct SettingsView: View {
                             let status = model.aiStatus
                             Text(status.isRunning ? "运行中 pid \(status.pid ?? 0)" : "未启动")
                                 .font(.caption)
-                                .foregroundStyle(status.isRunning ? Color.green : Color.secondary)
+                                .foregroundStyle(status.isRunning ? Color.indigo : Color.secondary)
                                 .monospacedDigit()
                         }
                         Button("重启") { model.restartAI() }
@@ -74,7 +75,7 @@ struct SettingsView: View {
                 if let testStatus {
                     Text(testStatus)
                         .font(.caption)
-                        .foregroundStyle(testFailed ? Color.red : Color.green)
+                        .foregroundStyle(testFailed ? Color.red : Color.indigo)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -84,7 +85,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Label(model.hasFullDiskAccess ? "已授予完全磁盘访问权限" : "未授予完全磁盘访问权限", systemImage: model.hasFullDiskAccess ? "checkmark.shield" : "exclamationmark.shield")
-                                .foregroundStyle(model.hasFullDiskAccess ? .green : .orange)
+                                .foregroundStyle(model.hasFullDiskAccess ? .indigo : .orange)
                             Spacer()
                             // 授权回到 App 后状态会自动变成已授权，但缓存里那些目录还没扫：仍然给出重扫入口。
                             if !model.hasFullDiskAccess || !skippedPrivacyPaths.isEmpty {
@@ -128,6 +129,8 @@ struct SettingsView: View {
 
                 Section("扫描") {
                 PathListEditor(title: "扫描根目录", paths: binding(\.scanRoots), chooseDirectories: true)
+                PathListEditor(title: "完整索引的目录（含小文件）", paths: binding(\.fullIndexPaths), chooseDirectories: true)
+                Text("只选择需要追踪小文件的目录。变更收录范围后需要重建缓存，快照占用会增加。").font(.callout).foregroundStyle(.secondary)
                 PathListEditor(title: "额外跳过的目录", paths: binding(\.skipPaths), chooseDirectories: true)
                 PathListEditor(title: "无完全磁盘访问权限时跳过的隐私目录", paths: binding(\.privacySkipPaths), chooseDirectories: true)
                 Stepper(value: Binding(get: { Int(config.snapshotMinBytes / 1_000_000) }, set: { value in update { $0.snapshotMinBytes = Int64(value) * 1_000_000 } }), in: 1...1000, step: 5) {
@@ -147,6 +150,7 @@ struct SettingsView: View {
                 }
 
                 Section("数据") {
+                Button("查看快照与缓存占用") { model.navigate(page: .storage) }
                 LabeledContent("本地数据目录") {
                     HStack {
                         Text(PathUtil.display(model.engine?.paths.root ?? "-"))
@@ -223,8 +227,7 @@ struct SettingsView: View {
         change(&config)
         // onAppear 给参数输入框赋值也会触发 onChange；配置没变就不要写文件。
         guard config != previous, config != model.config else { return }
-        let snapshot = config
-        model.updateConfig { $0 = snapshot }
+        model.updateConfig(change)
     }
 
     private func runTest() async {

@@ -40,6 +40,7 @@ public final class ScanNode {
     public var totalBytes: Int64 = 0
     public var totalFiles: Int64 = 0
     public var totalDirs: Int64 = 0
+    public fileprivate(set) var directoriesRead: Int64 = 0
 
     init(name: String, mtime: Int64) {
         self.name = name
@@ -52,6 +53,13 @@ public struct ScanOptions: Sendable {
     public var skipPaths: Set<String> = []
     /// 达到该大小的文件会单独记录，便于下钻时看到大文件。
     public var bigFileThreshold: Int64 = 1_000_000
+    public var fullIndexPaths: Set<String> = []
+
+    func fileThreshold(in path: String) -> Int64 {
+        fullIndexPaths.contains { PathUtil.isSameOrAncestor($0, of: path) } ? 0 : bigFileThreshold
+    }
+
+    var shallow = false
     public var threads: Int = min(16, max(4, ProcessInfo.processInfo.activeProcessorCount))
 
     public init(skipPaths: Set<String> = [], bigFileThreshold: Int64 = 1_000_000) {
@@ -124,7 +132,7 @@ public final class TreeScanner {
         let shared = Locked(ScanProgress())
         let device = info.device
         let skip = options.skipPaths
-        let threshold = options.bigFileThreshold
+        let options = self.options
         queue.push([(root, path)])
 
         let group = DispatchGroup()
@@ -136,6 +144,7 @@ public final class TreeScanner {
                 var local = ScanProgress()
                 var sinceFlush = 0
                 while let (node, nodePath) = queue.pop() {
+                    let threshold = options.fileThreshold(in: nodePath)
                     var pending: [(ScanNode, String)] = []
                     let status = reader.read(nodePath) { entry in
                         switch entry.kind {
@@ -149,6 +158,8 @@ public final class TreeScanner {
                                 child.flags.insert(.mountPoint)
                             } else if skip.contains(childPath) {
                                 child.flags.insert(.skipped)
+                            } else if options.shallow {
+                                child.flags.insert(.pendingBatch)
                             } else {
                                 pending.append((child, childPath))
                             }
@@ -204,7 +215,8 @@ public final class TreeScanner {
                 progress(snapshot)
             }
         }
-        if queue.isCancelled { throw ScanCancelled() }
+        if queue.isCancelled || cancelFlag.withValue({ $0 }) || isCancelled?() == true { throw ScanCancelled() }
+        root.directoriesRead = shared.withValue { $0.directories }
         Self.computeTotals(root)
         return root
     }

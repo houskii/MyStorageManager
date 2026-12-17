@@ -8,7 +8,30 @@ public enum BuiltinRules {
         "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"
     ]
 
-    public static let all: [CleanupRule] = kotlin + gradle + android + jetbrains + xcode + harmony + node + otherLanguages + generic
+    /// 旧版本的隐式默认值不代表用户授权。自定义规则仍使用各自保存的 enabled。
+    public static let all: [CleanupRule] = (kotlin + gradle + android + jetbrains + xcode + harmony
+        + node + otherLanguages + generic + ai).map { rule in
+            var suggestion = rule
+            suggestion.enabled = false
+            return suggestion
+        }
+
+    static let ai: [CleanupRule] = [
+        CleanupRule(
+            id: "ai.codex-tmp", title: "Codex 过期临时文件", ecosystem: "AI 工具",
+            category: .cache, risk: .review,
+            summary: "仅复核闲置的 .tmp 文件，保留子目录和运行中的任务。",
+            recovery: "仅清理过期临时文件，请先确认相关任务已结束。",
+            target: .aged(AgedTarget(parents: ["~/.codex/tmp"], namePattern: "*.tmp", olderThanDays: 14))
+        ),
+        CleanupRule(
+            id: "ai.claude-cache", title: "Claude 工具缓存", ecosystem: "AI 工具",
+            category: .cache, risk: .review,
+            summary: "仅复核闲置的 .cache 文件，保留子目录和会话。",
+            recovery: "缓存可由工具重新生成，请先确认相关任务已结束。",
+            target: .aged(AgedTarget(parents: ["~/.claude/cache"], namePattern: "*.cache", olderThanDays: 14))
+        )
+    ]
 
     static let kotlin: [CleanupRule] = [
         CleanupRule(
@@ -381,6 +404,13 @@ public enum BuiltinRules {
 
     static let otherLanguages: [CleanupRule] = [
         CleanupRule(
+            id: "python.uv-macos-cache", title: "uv 下载缓存（macOS）", ecosystem: "Python",
+            category: .packageStore, risk: .safe,
+            summary: "uv 下载和构建缓存。保留虚拟环境和已安装的包。",
+            recovery: "uv 下次安装依赖时会重新下载或构建。",
+            target: .paths(["~/Library/Caches/uv"])
+        ),
+        CleanupRule(
             id: "python.uv-cache",
             title: "uv 缓存",
             ecosystem: "Python",
@@ -396,7 +426,7 @@ public enum BuiltinRules {
             ecosystem: "Python",
             category: .packageStore,
             risk: .safe,
-            summary: "pip 下载和 wheel 构建缓存。",
+            summary: "pip 下载缓存。保留虚拟环境和已安装的包。",
             recovery: "pip install 时重新下载。",
             target: .paths(["~/Library/Caches/pip"])
         ),
@@ -457,6 +487,13 @@ public enum BuiltinRules {
     ]
 
     static let generic: [CleanupRule] = [
+        CleanupRule(
+            id: "homebrew.downloads", title: "Homebrew 下载缓存", ecosystem: "Homebrew",
+            category: .cache, risk: .review,
+            summary: "仅复核超过 30 天的下载缓存，不涉及已安装的应用和软件包。",
+            recovery: "下次安装相同版本时可能需要重新下载。",
+            target: .aged(AgedTarget(parents: ["~/Library/Caches/Homebrew/downloads"], olderThanDays: 30))
+        ),
         CleanupRule(
             id: "browser.chrome-cache",
             title: "Chrome 系浏览器缓存",
