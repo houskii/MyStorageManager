@@ -5,7 +5,7 @@ import MSMCore
 import Observation
 
 enum Page: String, CaseIterable, Identifiable {
-    case disk, diff, git, history, profiles, cleanup, watch, cli, storage, agent, patrol, settings
+    case disk, diff, git, history, profiles, cleanup, custom, watch, cli, storage, agent, patrol, settings
 
     var id: String { rawValue }
 
@@ -17,6 +17,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .history: "历史与习惯"
         case .profiles: "开发类型"
         case .cleanup: "清理候选"
+        case .custom: "自定义清理项"
         case .watch: "我的关注"
         case .cli: "CLI 预览"
         case .storage: "扫描与快照"
@@ -34,6 +35,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .history: "clock.arrow.circlepath"
         case .profiles: "shippingbox"
         case .cleanup: "paintbrush"
+        case .custom: "tag"
         case .watch: "star"
         case .cli: "terminal"
         case .storage: "externaldrive.badge.timemachine"
@@ -46,7 +48,7 @@ enum Page: String, CaseIterable, Identifiable {
 
 /// 设置页要定位并短暂高亮的位置。
 enum SettingsFocus: Hashable {
-    case permission
+    case permission, ai
 }
 
 struct NavEntry: Equatable {
@@ -86,6 +88,9 @@ final class AppModel {
     var selectedRuleID: String?
     /// 非空时弹出清理面板，只列这个目录下的可清理项。
     var cleanupScope: String?
+    var editingPaths = [String]()
+    var pendingLock: String?
+    var lockBusy = false
     private var history = BackForwardHistory<NavEntry>()
     /// 磁盘表格的排序；放在这里，切换目录、切换页面再回来都保持。
     var diskSortOrder: [DiskSortComparator] = [DiskSortComparator(.bytes, order: .reverse)]
@@ -167,7 +172,7 @@ final class AppModel {
             diskSelection = Set(raw.split(separator: ",").map { PathUtil.normalize(String($0)) })
         }
         // 已有扫描缓存时先评估一次规则，磁盘页的检查器和清理页一打开就有结论。
-        if !roots.isEmpty { evaluateRules() }
+        if !roots.isEmpty || !config.customRules.isEmpty { evaluateRules() }
         rebuildFolderCaches()
         if openCleanupOnLaunch { openCleanup() }
         // 开发用：启动时在 Git 页定位并展开某个工作区所在的仓库，用于截图核对。
@@ -193,6 +198,7 @@ final class AppModel {
 
     var reader: TreeCache? { readerStore.map(TreeCache.init(store:)) ?? engine?.cache }
     var readerCleanups: CleanupStore? { readerStore.map(CleanupStore.init(store:)) ?? engine?.cleanups }
+    @ObservationIgnored private var preferenceRefresh: Task<Void, Never>?
     private var configRevision = 0
     var config: AppConfig {
         _ = configRevision
@@ -648,24 +654,12 @@ final class AppModel {
         reevaluate(ruleID: ruleID)
     }
 
-    func addCustomRule(path: String) {
-        guard let engine else { return }
-        let normalized = PathUtil.normalize(path)
-        if customRulePaths.contains(normalized) {
-            toast = "已在自定义清理项中"
-            return
-        }
-        let rule = CleanupRule(
-            id: "custom." + UUID().uuidString.prefix(8).lowercased(), title: PathUtil.lastComponent(normalized), ecosystem: "自定义",
-            category: .custom, risk: .review, summary: PathUtil.display(normalized), recovery: "用户手动加入的路径。",
-            target: .paths([PathUtil.display(normalized)]), isCustom: true
-        )
-        configRevision += 1
-        try? engine.updateConfig { $0.customRules.append(rule) }
-        rebuildFolderCaches()
-        reevaluate(ruleID: rule.id)
-        toast = "已加入自定义清理项"
+    func editRules(_ paths: [String]) {
+        editingPaths = paths.map(PathUtil.normalize)
+        navigate(page: .custom)
     }
+
+    func addCustomRule(path: String) { editRules([path]) }
 
     func customRule(for path: String) -> CleanupRule? {
         // 调用方传的都是缓存/列表里的规范路径，这里不再逐行 normalize。
@@ -753,6 +747,7 @@ final class AppModel {
 
     func execute(_ plan: CleanupPlan, mode: DeletionMode) {
         guard engine != nil, !plan.items.isEmpty else { return }
+        guard !lockBusy else { toast = "请等待保护锁操作完成"; return }
         guard !isScanning else {
             toast = "扫描完成后再清理"
             return
@@ -772,9 +767,12 @@ final class AppModel {
         cleaningStartedAt = Date()
         cleanupResult = nil
         Task.detached {
-            let result = try? engine.cleaner.execute(plan, mode: mode) { progress in
-                Task { @MainActor in self.cleanupProgress = progress }
+            let outcome = Result {
+                try engine.cleaner.execute(plan, mode: mode) { progress in
+                    Task { @MainActor in self.cleanupProgress = progress }
+                }
             }
+            let result = try? outcome.get()
             let touchesGit = plan.items.contains { if case .git = $0.action { return true } else { return false } }
             let inventory = touchesGit ? engine.git.refresh() : nil
             await MainActor.run {
@@ -783,7 +781,7 @@ final class AppModel {
                 self.cleaningTitle = nil
                 self.cleaningStartedAt = nil
                 if let inventory { self.inventory = inventory }
-                if result == nil { self.toast = "清理失败" }
+                if case .failure(let error) = outcome { self.toast = "清理失败 " + error.localizedDescription }
                 if self.cleanupQueue.isEmpty {
                     self.cleanupResult = result
                     self.reloadLocal()
@@ -820,20 +818,13 @@ final class AppModel {
         if config.scanRoots != rootsChangedFrom { reloadBaseline() }
         if config.patrol != old {
             resetPatrol()
-            reloadReport()
+            preferenceRefresh?.cancel()
+            preferenceRefresh = Task {
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled { reloadReport() }
+            }
         }
         rebuildFolderCaches()
-    }
-
-    func importLuma() {
-        guard let engine else { return }
-        do {
-            let summary = try LumaImport.run(engine: engine)
-            toast = "导入 \(summary.imported) 条 LumaSweeper 记录，跳过 \(summary.skipped) 条"
-            reloadLocal()
-        } catch {
-            toast = error.localizedDescription
-        }
     }
 
     // MARK: - 杂项

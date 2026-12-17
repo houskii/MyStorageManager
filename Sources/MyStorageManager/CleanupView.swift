@@ -9,8 +9,12 @@ struct CleanupView: View {
     @State private var selection = CleanupSelection()
     @State private var confirmPlan: CleanupPlan?
     @State private var pendingMode: DeletionMode?
+    @State private var aiTask: Task<Void,Never>?
+    @State private var aiToken = UUID()
+    @State private var aiNotice = ""
+    @State private var aiPlan = false
 
-    private var busy: Bool { model.isEvaluating || model.isScanning || model.isCleaning }
+    private var busy: Bool { model.isEvaluating || model.isScanning || model.isCleaning || model.lockBusy }
 
     private var enabledIDs: Set<String> {
         Set((model.engine?.rules.effectiveRules() ?? []).filter(\.enabled).map(\.id))
@@ -25,6 +29,7 @@ struct CleanupView: View {
             }
         }
         .onAppear { reset() }
+        .onDisappear { reset() }
         .onChange(of: scope) { reset() }
         .onChange(of: model.evaluatedAt) { reset() }
         .onChange(of: model.config) { reset() }
@@ -32,9 +37,37 @@ struct CleanupView: View {
     }
 
     private func reset() {
+        aiToken = UUID()
+        aiTask?.cancel()
+        aiTask = nil
+        aiNotice = ""
+        aiPlan = false
         pendingMode = nil
         selection = CleanupSelection()
         confirmPlan = nil
+    }
+
+    private func prepare(_ plan: CleanupPlan) {
+        guard let engine = model.engine else { return }
+        let token = UUID()
+        aiToken = token
+        aiNotice = ""
+        let config = model.config
+        aiTask = Task {
+            defer { if token == aiToken { aiTask = nil } }
+            do {
+                let result = try await AICleanup.plan(plan, config: config, workDirectory: engine.paths.aiWorkDirectory)
+                guard token == aiToken, !Task.isCancelled, model.page == .cleanup, model.config == config, !busy else { return }
+                if result.items.isEmpty {
+                    aiNotice = "没有符合规则的项目，未执行清理。"
+                } else {
+                    aiPlan = true
+                    confirmPlan = result
+                }
+            } catch {
+                if token == aiToken { aiNotice = error.localizedDescription }
+            }
+        }
     }
 
     private func back() {
@@ -56,11 +89,19 @@ struct CleanupView: View {
         return VStack(spacing: 0) {
             WorkspaceHeader(.cleanup) {
                 Button("取消", action: back).keyboardShortcut(.cancelAction)
-                Button("预览清理 · \(Format.bytes(total))") {
-                    confirmPlan = model.engine?.rules.plan(folders: chosen, title: "清理 \(PathUtil.display(scope))")
+                if aiTask != nil {
+                    ProgressView().controlSize(.small)
+                    Button("停止筛选") { reset() }
+                } else {
+                    if !chosen.contains(where: { model.customRule(for: $0.folder.path)?.cleanupInstruction != nil }) {
+                        Button("手动预览") {
+                            confirmPlan = model.engine?.rules.plan(folders: chosen, title: "清理 \(PathUtil.display(scope))")
+                        }.disabled(chosen.isEmpty || busy)
+                    }
+                    Button("AI 按规则清理") {
+                        if let plan = model.engine?.rules.plan(folders: chosen, title: "AI 规则清理") { prepare(plan) }
+                    }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty || busy)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(chosen.isEmpty || busy)
             }
             ScrollView {
                 WorkspaceCard("") {
@@ -73,7 +114,8 @@ struct CleanupView: View {
                             Button("选择开发类型") { model.navigate(page: .profiles) }
                         }
                         Text(Format.bytes(total)).font(.title.bold()).monospacedDigit().foregroundStyle(WorkspaceStyle.accent)
-                        Text("只列出已启用规则的候选。请逐项勾选，预览后还需确认才能执行。")
+                        if !aiNotice.isEmpty { Text(aiNotice).foregroundStyle(.orange) }
+                        Text("AI 接收规则、编号、类型、大小和修改时间。核对清单后，按各项指定的方式处理。")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     .padding(18)
@@ -97,7 +139,7 @@ struct CleanupView: View {
                             ForEach(commands) { evaluation in commandRow(evaluation) }
                         }
                     }
-                }.padding(24)
+                }.padding(24).disabled(aiTask != nil)
             }
         }
     }
@@ -113,18 +155,29 @@ struct CleanupView: View {
                     )) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(PathUtil.display(folder.path)).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                            Text([folder.ruleTitle, folder.note].compactMap { $0 }.joined(separator: " · "))
-                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                if custom {
+                                    Label(folder.ruleTitle, systemImage: "tag.fill").font(.caption.weight(.medium))
+                                        .padding(.horizontal, 7).padding(.vertical, 3).foregroundStyle(WorkspaceStyle.accent)
+                                        .background(WorkspaceStyle.accent.opacity(0.1), in: Capsule())
+                                }
+                                Text(custom ? folder.note ?? "" : [folder.ruleTitle, folder.note].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                            }
                         }
                     }.toggleStyle(.checkbox)
                     Spacer(minLength: 4)
                     if custom {
+                        Button("编辑") { model.editRules([folder.path]) }.controlSize(.small)
                         Button("移出清理项") {
                             reset()
                             model.removeCustomRule(folder.ruleID)
                         }.controlSize(.small)
                     }
-                    if !folder.partialPaths.isEmpty && folder.allowWhole {
+                    if let rule = model.customRule(for: folder.path), custom, rule.cleanupInstruction != nil {
+                        Text((rule.cleanupMode ?? model.deletionMode()).title)
+                            .font(.callout).foregroundStyle(rule.cleanupMode == .delete ? Color.orange : Color.secondary)
+                    } else if !folder.partialPaths.isEmpty && folder.allowWhole {
                         Picker("清理范围", selection: Binding(
                             get: { selection.whole.contains(folder.id) },
                             set: { selection.setWhole($0, folder: folder) }
@@ -169,7 +222,15 @@ struct CleanupView: View {
                     HStack {
                         Text(PathUtil.display(item.action.primaryPath)).fontWeight(.semibold).textSelection(.enabled)
                         Spacer()
+                        if aiPlan {
+                            let method = item.mode(fallback: model.deletionMode())
+                            Text(method.title).foregroundStyle(method == .delete ? Color.orange : WorkspaceStyle.accent)
+                        }
                         if !plan.isCommand { Text(Format.bytes(item.estimatedBytes)).monospacedDigit() }
+                    }
+                    if let rule = model.config.customRules.first(where: { $0.id == item.ruleID }),
+                       let instruction = rule.cleanupInstruction {
+                        Label(rule.title + " · " + instruction, systemImage: "tag")
                     }
                     Text(item.reason).font(.callout).foregroundStyle(.secondary)
                     if case .removeChildren(_, let children) = item.action {
@@ -184,8 +245,9 @@ struct CleanupView: View {
             }.padding(24)
         }
         Divider()
-        ConfirmFooter(command: plan.isCommand, validating: pendingMode != nil) {
+        ConfirmFooter(command: plan.isCommand, lockedModes: aiPlan, deletes: plan.items.contains { $0.mode(fallback: model.deletionMode()) == .delete }, validating: pendingMode != nil) {
             pendingMode = nil
+            aiPlan = false
             confirmPlan = nil
         } onConfirm: { mode in
             pendingMode = mode
@@ -193,7 +255,10 @@ struct CleanupView: View {
         .disabled(busy || plan.items.isEmpty)
         .task(id: pendingMode) {
             guard let mode = pendingMode, let engine = model.engine else { return }
-            let valid = await Task.detached { engine.rules.isCurrent(plan) }.value
+            let requireFingerprint = aiPlan
+            let valid = await Task.detached {
+                engine.rules.isCurrent(plan) && (!requireFingerprint || AICleanup.isUnchanged(plan))
+            }.value
             guard !Task.isCancelled, pendingMode == mode, !busy, model.page == .cleanup else { return }
             reset()
             guard valid else {
@@ -214,6 +279,8 @@ private extension CleanupPlan {
 private struct ConfirmFooter: View {
     @Environment(AppModel.self) private var model
     var command: Bool
+    var lockedModes: Bool
+    var deletes: Bool
     var validating: Bool
     var cancel: () -> Void
     var onConfirm: (DeletionMode) -> Void
@@ -222,7 +289,10 @@ private struct ConfirmFooter: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if command {
+            if lockedModes {
+                Text(deletes ? "包含直接删除项，无法从废纸篓恢复" : "所选项目将移入废纸篓")
+                    .foregroundStyle(deletes ? Color.orange : Color.secondary)
+            } else if command {
                 Text("由工具直接执行，无法从废纸篓恢复").foregroundStyle(.orange)
             } else {
                 Picker("删除方式", selection: $mode) {
@@ -239,7 +309,7 @@ private struct ConfirmFooter: View {
             Button("返回候选", action: cancel)
                 .keyboardShortcut(.cancelAction)
             Button(validating ? "正在核对…" : (command ? "确认执行" : "确认清理")) {
-                onConfirm(command ? .delete : mode)
+                onConfirm(command || (lockedModes && deletes) ? .delete : mode)
             }
             .buttonStyle(.borderedProminent)
             .disabled(validating)

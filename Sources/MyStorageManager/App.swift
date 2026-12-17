@@ -100,6 +100,7 @@ struct RootView: View {
             }
         }
         .tint(WorkspaceStyle.accent)
+        .modifier(LockPrompt())
         .onAppear {
             AppDelegate.sideButtonHandler = { forward in
                 if forward {
@@ -130,6 +131,7 @@ struct RootView: View {
         case .history: HistoryView()
         case .profiles: ProfilesView()
         case .cleanup: CleanupView(scope: model.cleanupScope ?? model.primaryRoot ?? "/").id(model.cleanupScope)
+        case .custom: CustomRulePage(paths: model.editingPaths)
         case .watch: WatchPage()
         case .cli: CLIPage()
         case .storage: StoragePage()

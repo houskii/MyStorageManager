@@ -185,6 +185,10 @@ public struct CleanupRule: Codable, Identifiable, Hashable, Sendable {
     public var alwaysDelete: Bool
     /// 用户自定义规则。
     public var isCustom: Bool
+    /// 只允许在已勾选的候选中进一步筛选，标题仍用作标签。
+    public var cleanupInstruction: String? = nil
+    /// 未设置时跟随全局清理方式。alwaysDelete 优先。
+    public var cleanupMode: DeletionMode? = nil
 
     public init(
         id: String, title: String, ecosystem: String, category: RuleCategory, risk: RuleRisk,
@@ -216,6 +220,8 @@ public struct CleanupRule: Codable, Identifiable, Hashable, Sendable {
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         alwaysDelete = try container.decodeIfPresent(Bool.self, forKey: .alwaysDelete) ?? false
         isCustom = try container.decodeIfPresent(Bool.self, forKey: .isCustom) ?? true
+        cleanupInstruction = try container.decodeIfPresent(String.self, forKey: .cleanupInstruction)
+        cleanupMode = try container.decodeIfPresent(DeletionMode.self, forKey: .cleanupMode)
     }
 
     /// 应用用户覆盖后的规则。

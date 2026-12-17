@@ -1,9 +1,9 @@
 import Darwin
 import Foundation
 
-/// 常驻 dsh 的 Agent Client Protocol 客户端。
+/// 常驻的 Agent Client Protocol 客户端。
 ///
-/// stdin/stdout 上每行一个 JSON-RPC 2.0 消息。一个客户端对应一个 dsh 进程：
+/// stdin/stdout 上每行一个 JSON-RPC 2.0 消息。一个客户端对应一个 ACP 进程：
 /// 启动后握手一次，之后每次 `ask` 都在同一进程里新建会话，互不共享上下文。
 public final class ACPClient: @unchecked Sendable {
     private struct ACPError: Error {
@@ -17,12 +17,20 @@ public final class ACPClient: @unchecked Sendable {
     }
 
     private final class ResponseBox {
+        let method: String
+        let sessionID: String?
+
+        init(method: String, sessionID: String?) {
+            self.method = method
+            self.sessionID = sessionID
+        }
+
         let condition = NSCondition()
         var result: [String: Any]?
         var error: ACPError?
         var finished = false
         /// 进程在这次请求等待期间退出时，是否属于可以重试的启动/写入阶段。
-        var retryableOnExit = false
+        var retryableOnExit: Bool { method != "session/prompt" }
 
         func complete(result: [String: Any]?, error: ACPError?) {
             condition.lock()
@@ -62,7 +70,7 @@ public final class ACPClient: @unchecked Sendable {
     private var nextID = 1
     private var generation = 0
     private var pending: [Int: ResponseBox] = [:]
-    private var sessionText: [String: String] = [:]
+    private var sessions: [String: Session] = [:]
 
     public init(command: String, arguments: [String], workDirectory: String, logPath: String) {
         self.command = command
@@ -98,15 +106,19 @@ public final class ACPClient: @unchecked Sendable {
         }
     }
 
-    public func ask(_ prompt: String, model: String, timeout: TimeInterval) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async { [self] in
-                do {
-                    continuation.resume(returning: try performAsk(prompt, model: model, timeout: timeout))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+    /// 空值保留本次会话的默认设置。显式指定的值无法应用时，不发送提示词。
+    public func ask(_ prompt: String, model: String, effort: String = "", timeout: TimeInterval) async throws -> String {
+        try await withSession(timeout: timeout) { [self] id in
+            try configure(id, model: model, effort: effort, timeout: timeout)
+            return try sendPrompt(prompt, sessionID: id, timeout: timeout)
+        }
+    }
+
+    /// 只创建临时会话，返回可原样传给 ask 的值，不发起推理。
+    public func choices(timeout: TimeInterval) async throws -> (models: [String], efforts: [String]) {
+        try await withSession(timeout: timeout) { [self] id in
+            let session = try snapshot(id)
+            return (session.option(.model)?.choices ?? [], session.option(.effort)?.choices ?? [])
         }
     }
 
@@ -124,89 +136,188 @@ public final class ACPClient: @unchecked Sendable {
             }
             if process.isRunning { process.terminate() }
         }
-        stopProcess(failMessage: "dsh 进程已关闭")
+        stopProcess(failMessage: "\(command) 进程已关闭")
     }
 
     // MARK: - 会话
 
-    private func performAsk(_ prompt: String, model: String, timeout: TimeInterval) throws -> String {
+    private enum Setting: String {
+        case model = "模型"
+        case effort = "推理强度"
+
+        static func identify(_ text: Any?) -> Setting? {
+            guard let text = text as? String else { return nil }
+            switch text.lowercased().filter({ $0.isLetter || $0.isNumber }) {
+            case "model", "modelid", "modelname", "模型": return .model
+            case "effort", "reasoning", "thinking", "reasoningeffort", "modelreasoningeffort",
+                 "reasoninglevel", "thoughtlevel", "thinkinglevel", "thinkingeffort", "推理强度": return .effort
+            default: return nil
+            }
+        }
+    }
+
+    private struct Option {
+        // 旧版 models.availableModels 使用 session/set_model，没有 configId。
+        let configID: String?
+        let current: String?
+        let values: [String]?
+
+        var choices: [String] {
+            if let values { return values }
+            if let current, !current.isEmpty { return [current] }
+            return []
+        }
+
+        static func values(in items: [Any], key: String = "value") -> [String] {
+            var values: [String] = []
+            var seen = Set<String>()
+            for item in items {
+                let object = item as? [String: Any]
+                if let group = object?["options"] as? [Any] {
+                    for value in self.values(in: group, key: key) where seen.insert(value).inserted {
+                        values.append(value)
+                    }
+                } else if let value = (object?[key] ?? item) as? String, !value.isEmpty, seen.insert(value).inserted {
+                    values.append(value)
+                }
+            }
+            return values
+        }
+    }
+
+    private struct Session {
+        var text: String?
+        var options: [[String: Any]] {
+            didSet { revision += 1 }
+        }
+        var revision = 0
+        let legacyModels: [String: Any]?
+
+        init(_ result: [String: Any]) {
+            options = result["configOptions"] as? [[String: Any]] ?? []
+            legacyModels = result["models"] as? [String: Any]
+        }
+
+        func option(_ setting: Setting) -> Option? {
+            for entry in options {
+                guard let id = entry["id"] as? String, !id.isEmpty,
+                      (entry["type"] as? String ?? "select") == "select",
+                      entry["category"] as? String != "mode", id != "mode" else { continue }
+                let kind = Setting.identify(entry["category"]) ?? Setting.identify(id) ?? Setting.identify(entry["name"])
+                guard kind == setting else { continue }
+                return Option(configID: id, current: entry["currentValue"] as? String,
+                              values: (entry["options"] as? [Any]).map { Option.values(in: $0) })
+            }
+            guard setting == .model, let legacyModels else { return nil }
+            return Option(configID: nil, current: legacyModels["currentModelId"] as? String,
+                          values: (legacyModels["availableModels"] as? [Any]).map { Option.values(in: $0, key: "modelId") })
+        }
+    }
+
+    private func withSession<T>(timeout: TimeInterval, body: @escaping (String) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                continuation.resume(with: Result { try performSession(timeout: timeout, body: body) })
+            }
+        }
+    }
+
+    private func performSession<T>(timeout: TimeInterval, body: (String) throws -> T) throws -> T {
         var retried = false
         while true {
             do {
-                return try performAskOnce(prompt, model: model, timeout: timeout)
+                try ensureStarted(timeout: timeout)
+                let result = try request("session/new", params: ["cwd": workDirectory, "mcpServers": []], timeout: timeout)
+                guard let id = result["sessionId"] as? String, !id.isEmpty else {
+                    throw ACPError("\(command) 没有返回 sessionId", retryable: false)
+                }
+                defer {
+                    stateLock.lock()
+                    sessions.removeValue(forKey: id)
+                    stateLock.unlock()
+                    _ = try? request("session/close", params: ["sessionId": id], timeout: min(5, timeout))
+                }
+                return try body(id)
             } catch let error as ACPError where error.retryable && !retried {
                 // 只在启动或写入失败时重试一次；已经发出去的 prompt 不重试。
                 retried = true
                 appendLog("启动/写入失败，重试一次：\(error.message)")
-                stopProcess(failMessage: "dsh 进程已退出")
-                continue
+                stopProcess(failMessage: "\(command) 进程已退出")
             } catch let error as ACPError {
                 throw MSMError(error.message)
             }
         }
     }
 
-    private func performAskOnce(_ prompt: String, model: String, timeout: TimeInterval) throws -> String {
-        try ensureStarted()
-
-        let newSession = try request(
-            "session/new",
-            params: ["cwd": workDirectory, "mcpServers": []],
-            timeout: timeout
-        )
-        guard let sessionID = newSession["sessionId"] as? String else {
-            throw ACPError("dsh 没有返回 sessionId", retryable: false)
-        }
-
-        // 切模型失败不影响分析，profile 的默认模型仍然可用。
-        if !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            do {
-                _ = try request(
-                    "session/set_config_option",
-                    params: ["sessionId": sessionID, "configId": "model", "value": model],
-                    timeout: timeout
-                )
-            } catch {
-                appendLog("设置模型失败（继续使用默认模型）：\(error)")
-            }
-        }
-
+    private func snapshot(_ id: String) throws -> Session {
         stateLock.lock()
-        sessionText[sessionID] = ""
-        stateLock.unlock()
+        defer { stateLock.unlock() }
+        guard let session = sessions[id] else {
+            throw ACPError("\(command) 会话已关闭", retryable: false)
+        }
+        return session
+    }
 
-        do {
-            let response = try request(
-                "session/prompt",
-                params: ["sessionId": sessionID, "prompt": [["type": "text", "text": prompt]]],
-                timeout: timeout,
-                cancelSession: sessionID
-            )
-            let text = takeSessionText(sessionID)
-            let stopReason = response["stopReason"] as? String
-            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, stopReason != "end_turn" {
-                throw ACPError("dsh 没有返回内容（stopReason：\(stopReason ?? "无")）", retryable: false)
+    private func configure(_ id: String, model: String, effort: String, timeout: TimeInterval) throws {
+        // 切换模型后，推理强度的选项、标识符或默认值都可能变化。
+        var applied: [Setting: String] = [:]
+        for (setting, raw) in [(Setting.model, model), (.effort, effort)] {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { continue }
+            let before = try snapshot(id)
+            let label = "\(setting.rawValue)「\(value)」"
+            guard let option = before.option(setting) else {
+                throw ACPError("\(command) 不支持设置\(label)，请留空以使用默认值", retryable: false)
             }
-            _ = try? request("session/close", params: ["sessionId": sessionID], timeout: min(5, timeout))
-            return text
-        } catch {
-            _ = try? request("session/close", params: ["sessionId": sessionID], timeout: min(5, timeout))
-            stateLock.lock()
-            sessionText.removeValue(forKey: sessionID)
-            stateLock.unlock()
-            throw error
+            applied[setting] = value
+            if option.current == value { continue }
+            if let values = option.values, !values.contains(value) {
+                throw ACPError("\(command) 不支持\(label)，请从可用选项中选择或留空", retryable: false)
+            }
+            do {
+                if let configID = option.configID {
+                    _ = try request("session/set_config_option", params: [
+                        "sessionId": id, "configId": configID, "value": value,
+                    ], timeout: timeout)
+                } else {
+                    _ = try request("session/set_model", params: ["sessionId": id, "modelId": value], timeout: timeout)
+                }
+            } catch let error as ACPError {
+                throw ACPError("设置\(label)失败：\(error.message)", retryable: error.retryable)
+            }
+            // 旧实现可能只返回 {}。收到新配置时，检查已指定的值有没有被忽略或重置。
+            let after = try snapshot(id)
+            guard after.revision != before.revision else { continue }
+            for (key, expected) in applied {
+                guard let updated = after.option(key), updated.configID != nil,
+                      let actual = updated.current, actual != expected else { continue }
+                throw ACPError("\(command) 未应用\(key.rawValue)「\(expected)」，实际为「\(actual)」", retryable: false)
+            }
         }
     }
 
-    private func takeSessionText(_ sessionID: String) -> String {
+    private func sendPrompt(_ prompt: String, sessionID: String, timeout: TimeInterval) throws -> String {
         stateLock.lock()
-        defer { stateLock.unlock() }
-        return sessionText.removeValue(forKey: sessionID) ?? ""
+        sessions[sessionID]?.text = ""
+        stateLock.unlock()
+
+        let response = try request(
+            "session/prompt",
+            params: ["sessionId": sessionID, "prompt": [["type": "text", "text": prompt]]],
+            timeout: timeout,
+            cancelSession: sessionID
+        )
+        let text = try snapshot(sessionID).text ?? ""
+        let stopReason = response["stopReason"] as? String
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, stopReason != "end_turn" {
+            throw ACPError("\(command) 没有返回内容（stopReason：\(stopReason ?? "无")）", retryable: false)
+        }
+        return text
     }
 
     // MARK: - 进程生命周期
 
-    private func ensureStarted() throws {
+    private func ensureStarted(timeout: TimeInterval = 30) throws {
         startLock.lock()
         defer { startLock.unlock() }
 
@@ -215,7 +326,7 @@ public final class ACPClient: @unchecked Sendable {
         stateLock.unlock()
         if ready { return }
 
-        stopProcess(failMessage: "dsh 进程已退出")
+        stopProcess(failMessage: "\(command) 进程已退出")
         try startProcess()
         do {
             _ = try request(
@@ -227,15 +338,15 @@ public final class ACPClient: @unchecked Sendable {
                         "terminal": false,
                     ],
                 ],
-                timeout: 30
+                timeout: min(30, timeout)
             )
             stateLock.lock()
             initialized = true
             stateLock.unlock()
         } catch {
             let message = (error as? ACPError)?.message ?? error.localizedDescription
-            stopProcess(failMessage: "dsh 初始化失败")
-            throw ACPError(message, retryable: true)
+            stopProcess(failMessage: "\(command) 初始化失败")
+            throw ACPError(message, retryable: (error as? ACPError)?.retryable ?? true)
         }
     }
 
@@ -252,7 +363,7 @@ public final class ACPClient: @unchecked Sendable {
             log = try FileHandle(forWritingTo: URL(fileURLWithPath: logPath))
             try log.seekToEnd()
         } catch {
-            throw ACPError("无法写 dsh 日志 \(logPath)：\(error.localizedDescription)", retryable: true)
+            throw ACPError("无法写 \(command) 日志 \(logPath)：\(error.localizedDescription)", retryable: true)
         }
 
         let process = Process()
@@ -260,14 +371,14 @@ public final class ACPClient: @unchecked Sendable {
         process.arguments = arguments
         process.currentDirectoryURL = URL(fileURLWithPath: workDirectory)
         var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = Shell.searchDirectories.joined(separator: ":")
+        environment["PATH"] = Shell.agentSearchPath(executable)
         environment["LANG"] = "en_US.UTF-8"
         environment["LC_ALL"] = "en_US.UTF-8"
         process.environment = environment
 
         let output = Pipe()
         let input = Pipe()
-        // dsh 意外退出后再写 stdin 会收到 SIGPIPE，默认动作是杀掉整个 App；改成让写入返回 EPIPE。
+        // 子进程意外退出后再写 stdin 会收到 SIGPIPE，默认动作是杀掉整个 App；改成让写入返回 EPIPE。
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         process.standardOutput = output
         process.standardError = log
@@ -298,9 +409,9 @@ public final class ACPClient: @unchecked Sendable {
             }
             stateLock.unlock()
             try? log.close()
-            throw ACPError("启动 dsh 失败：\(error.localizedDescription)", retryable: true)
+            throw ACPError("启动 \(command) 失败：\(error.localizedDescription)", retryable: true)
         }
-        appendLog("dsh 已启动 pid \(process.processIdentifier)：\(executable) \(arguments.joined(separator: " "))")
+        appendLog("\(command) 已启动 pid \(process.processIdentifier)：\(executable) \(arguments.joined(separator: " "))")
 
         let thread = Thread { [weak self] in
             self?.readLoop(output.fileHandleForReading, generation: childGeneration)
@@ -358,7 +469,7 @@ public final class ACPClient: @unchecked Sendable {
         try? log?.close()
 
         let tail = logTail()
-        var message = "dsh 进程已退出（退出码 \(status)）"
+        var message = "\(command) 进程已退出（退出码 \(status)）"
         if !tail.isEmpty { message += "\n日志末尾：\n" + tail }
         for box in boxes.values {
             box.complete(result: nil, error: ACPError(message, retryable: box.retryableOnExit))
@@ -389,7 +500,7 @@ public final class ACPClient: @unchecked Sendable {
 
     private func handleLine(_ data: Data) {
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            appendLog("无法解析 dsh 输出：\(String(decoding: data.prefix(500), as: UTF8.self))")
+            appendLog("无法解析 \(command) 输出：\(String(decoding: data.prefix(500), as: UTF8.self))")
             return
         }
         let method = object["method"] as? String
@@ -404,18 +515,25 @@ public final class ACPClient: @unchecked Sendable {
         if method == "session/update" {
             guard let params = object["params"] as? [String: Any],
                   let sessionID = params["sessionId"] as? String,
-                  let update = params["update"] as? [String: Any],
-                  update["sessionUpdate"] as? String == "agent_message_chunk",
-                  let content = update["content"] as? [String: Any],
-                  content["type"] as? String == "text",
-                  let text = content["text"] as? String else { return }
+                  let update = params["update"] as? [String: Any] else { return }
             stateLock.lock()
-            sessionText[sessionID, default: ""] += text
-            stateLock.unlock()
+            defer { stateLock.unlock() }
+            switch update["sessionUpdate"] as? String {
+            case "agent_message_chunk":
+                if let content = update["content"] as? [String: Any],
+                   content["type"] as? String == "text", let text = content["text"] as? String {
+                    sessions[sessionID]?.text?.append(text)
+                }
+            case "config_option_update":
+                if let options = update["configOptions"] as? [[String: Any]] {
+                    sessions[sessionID]?.options = options
+                }
+            default: break
+            }
             return
         }
 
-        // agent 反过来发的请求：一律拒绝，保证它不能执行工具。
+        // agent 反过来发的请求：一律拒绝，不授予权限或提供文件、终端操作。
         if let id = object["id"] {
             if method == "session/request_permission" {
                 reply(id: id, result: ["outcome": ["outcome": "cancelled"]])
@@ -434,8 +552,7 @@ public final class ACPClient: @unchecked Sendable {
         cancelSession: String? = nil
     ) throws -> [String: Any] {
         let id = nextRequestID()
-        let box = ResponseBox()
-        box.retryableOnExit = method != "session/prompt"
+        let box = ResponseBox(method: method, sessionID: params["sessionId"] as? String)
         stateLock.lock()
         pending[id] = box
         stateLock.unlock()
@@ -460,11 +577,11 @@ public final class ACPClient: @unchecked Sendable {
         }
         if let error = box.error { throw error }
         guard let response = box.result else {
-            throw ACPError("dsh 返回了空响应", retryable: false)
+            throw ACPError("\(command) 返回了空响应", retryable: false)
         }
         if let error = response["error"] as? [String: Any] {
             let message = error["message"] as? String ?? "未知错误"
-            throw ACPError("dsh 返回错误：\(message)", retryable: false)
+            throw ACPError("\(command) 返回错误：\(message)", retryable: false)
         }
         return response["result"] as? [String: Any] ?? [:]
     }
@@ -484,7 +601,7 @@ public final class ACPClient: @unchecked Sendable {
         let running = process?.isRunning == true
         stateLock.unlock()
         guard running, let stdin else {
-            throw ACPError("dsh 进程未运行", retryable: true)
+            throw ACPError("\(command) 进程未运行", retryable: true)
         }
 
         writeLock.lock()
@@ -492,7 +609,7 @@ public final class ACPClient: @unchecked Sendable {
             try stdin.write(contentsOf: line)
         } catch {
             writeLock.unlock()
-            throw ACPError("写入 dsh 失败：\(error.localizedDescription)", retryable: true)
+            throw ACPError("写入 \(command) 失败：\(error.localizedDescription)", retryable: true)
         }
         writeLock.unlock()
     }
@@ -510,6 +627,14 @@ public final class ACPClient: @unchecked Sendable {
     private func finish(id: Int, object: [String: Any]) {
         stateLock.lock()
         let box = pending.removeValue(forKey: id)
+        // 与 session/update 在读线程上按到达顺序更新，避免并发会话或后续通知覆盖彼此。
+        if let box, let result = object["result"] as? [String: Any] {
+            if box.method == "session/new", let id = result["sessionId"] as? String, !id.isEmpty {
+                sessions[id] = Session(result)
+            } else if let id = box.sessionID, let options = result["configOptions"] as? [[String: Any]] {
+                sessions[id]?.options = options
+            }
+        }
         stateLock.unlock()
         box?.complete(result: object, error: nil)
     }

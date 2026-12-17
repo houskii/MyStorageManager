@@ -30,17 +30,22 @@ public struct RuleOverride: Codable, Hashable, Sendable {
 /// 每次分析在同一个进程里新开一个会话；也可以退回一次性命令或 OpenAI 兼容接口。
 public struct AIConfig: Codable, Hashable, Sendable {
     public enum Backend: String, Codable, CaseIterable, Sendable {
-        case acp, command, openAI
+        case acp, command, openAI, codexRPC
 
         public var title: String {
             switch self {
-            case .acp: "常驻 dsh（ACP）"
+            case .acp: "Agent 协议（ACP）"
             case .command: "命令行"
-            case .openAI: "OpenAI 兼容接口"
+            case .openAI: "模型 API"
+            case .codexRPC: "Codex App Server"
             }
         }
     }
 
+    /// 未指定时兼容 0.2.0 的自定义命令，不自动向其追加参数。
+    public var agent: AgentKind?
+    public var effort = ""
+    public var api = AgentAPI.chatCompletions
     public var backend: Backend = .acp
     /// 常驻 dsh：App 进程内只启动一个，所有分析复用。
     public var acpCommand: String = "dsh"
@@ -90,6 +95,9 @@ public struct AIConfig: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let defaults = AIConfig()
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try container.decodeIfPresent(AgentKind.self, forKey: .agent)
+        effort = try container.decodeIfPresent(String.self, forKey: .effort) ?? ""
+        api = try container.decodeIfPresent(AgentAPI.self, forKey: .api) ?? .chatCompletions
         backend = try container.decodeIfPresent(Backend.self, forKey: .backend) ?? defaults.backend
         acpCommand = try container.decodeIfPresent(String.self, forKey: .acpCommand) ?? defaults.acpCommand
         acpArguments = try container.decodeIfPresent([String].self, forKey: .acpArguments) ?? defaults.acpArguments
@@ -104,7 +112,14 @@ public struct AIConfig: Codable, Hashable, Sendable {
     }
 
     public var backendTitle: String {
+        if let agent {
+            let title = backend == .openAI ? api.title : agent.title
+            if agent == .dsh, backend == .acp, let parts = try? JSONDecoder().decode([String].self, from: Data(acpModel.utf8)),
+               let model = parts.last { return title + " · " + model }
+            return selectedModel.isEmpty ? title : title + " · " + selectedModel
+        }
         switch backend {
+        case .codexRPC: return "Codex App Server"
         case .acp:
             let trimmed = acpModel.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return "常驻 dsh" }
@@ -155,6 +170,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var slowDirRefreshHours: Int = 6
     public var patrol = PatrolPreferences()
     public var ai: AIConfig = AIConfig()
+    public var savedAgents: [String: AIConfig] = [:]
 
     public init() {}
 
@@ -179,6 +195,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         slowDirRefreshHours = try container.decodeIfPresent(Int.self, forKey: .slowDirRefreshHours) ?? defaults.slowDirRefreshHours
         patrol = try container.decodeIfPresent(PatrolPreferences.self, forKey: .patrol) ?? defaults.patrol
         ai = try container.decodeIfPresent(AIConfig.self, forKey: .ai) ?? defaults.ai
+        savedAgents = try container.decodeIfPresent([String: AIConfig].self, forKey: .savedAgents) ?? [:]
     }
 
     public static func load(from paths: AppPaths) -> AppConfig {
@@ -190,7 +207,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try paths.ensureExists()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(self).write(to: URL(fileURLWithPath: paths.config), options: .atomic)
+        let url = URL(fileURLWithPath: paths.config)
+        try encoder.encode(self).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: paths.config)
     }
 
     /// 实际生效的跳过名单：没有完全磁盘访问权限时加入隐私目录。

@@ -131,10 +131,11 @@ struct InspectorView: View {
             Button("复制路径") { model.copy(rows.map(\.path).joined(separator: "\n")) }
             if !period.historical && !selectedRows.contains(where: \.removed) {
                 Button("AI 分析 \(rows.count) 项") { rows.forEach { model.analyze(path: $0.path) } }
-                if rows.allSatisfy({ !$0.isSkipped && $0.name != ".git" && model.aiResults[$0.path]?.reply.verdict != .forbid }) {
+                if rows.allSatisfy({ !$0.isSkipped && !model.isLocked($0.path) && $0.name != ".git" && model.aiResults[$0.path]?.reply.verdict != .forbid }) {
                     if rows.allSatisfy(\.isDirectory) {
                         Button(allCustom ? "移出自定义清理项" : "加入自定义清理项") {
-                            rows.filter { model.isCustom($0.path) == allCustom }.forEach { model.toggleCustom($0.path) }
+                            if allCustom { rows.forEach { model.toggleCustom($0.path) } }
+                            else { model.editRules(rows.filter { !model.isCustom($0.path) }.map(\.path)) }
                         }
                     }
                     Button("手动清理这 \(rows.count) 项…") { pendingPlan = model.diskPlan(rows) }
@@ -150,6 +151,15 @@ struct InspectorView: View {
                 .font(.system(size: 23)).foregroundStyle(DiskStyle.tone(row.name).gradient)
             Text(row.name).font(.system(size: 18, weight: .bold)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
+            if !period.historical && !row.removed {
+                let locked = model.isLocked(row.path)
+                let permanent = ProtectedPaths.permanentLock(row.path)
+                Button { model.toggleLock(row.path) } label: {
+                    Image(systemName: locked ? "lock.fill" : "lock.open")
+                        .foregroundStyle(locked ? WorkspaceStyle.accent : Color.secondary)
+                }.buttonStyle(.plain).help(permanent ? "永久保护此目录，子项可单独管理" : (locked ? "解除保护" : "添加保护锁，阻止修改和删除"))
+                    .disabled(permanent || model.lockBusy || model.isCleaning)
+            }
             let watched = model.isWatched(row.path)
             Button { model.toggleWatch(row.path) } label: {
                 Image(systemName: watched ? "star.fill" : "star").foregroundStyle(watched ? Color.orange : Color.secondary)
@@ -329,7 +339,10 @@ struct InspectorView: View {
         isGitData: Bool, folder: CleanupFolder?, inside: [CleanupFolder]
     ) -> some View {
         let path = row.path
-        if let ai, ai.reply.verdict == .forbid {
+        if model.isLocked(path) {
+            Label(ProtectedPaths.permanentLock(path) ? "永久保护目录本身，子项可单独清理" : "已保护，不参与清理", systemImage: "lock.fill")
+                .font(.callout).foregroundStyle(.secondary)
+        } else if let ai, ai.reply.verdict == .forbid {
             EmptyView()
         } else if isGitData {
             EmptyView()
@@ -370,9 +383,10 @@ struct InspectorView: View {
         isGitData: Bool, folder: CleanupFolder?, inside: [CleanupFolder]
     ) -> some View {
         let path = row.path
-        let canCustom = row.isDirectory && !isRepoRoot && !isGitData && ai?.reply.verdict != .forbid
+        let canCustom = row.isDirectory && !model.isLocked(path) && !isRepoRoot && !isGitData && ai?.reply.verdict != .forbid
         if canCustom {
             HStack(spacing: 6) {
+                if model.isCustom(path) { Button("编辑规则") { model.editRules([path]) }.controlSize(.small) }
                 Button(model.isCustom(path) ? "移出自定义清理项" : "加入自定义清理项") {
                     model.toggleCustom(path)
                 }

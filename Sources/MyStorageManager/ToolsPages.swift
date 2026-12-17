@@ -193,8 +193,11 @@ struct WatchPage: View {
             WorkspaceHeader(.watch) {
                 Button("前往磁盘") { model.navigate(page: .disk) }
             }
+            Label("星标方便回看占用和定位，巡检会优先查看。关注不会触发清理或加锁。", systemImage: "star")
+                .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24).padding(.vertical, 12)
             if model.watched.isEmpty {
-                ContentUnavailableView("还没有关注的路径", systemImage: "star", description: Text("在磁盘页点星标即可关注。关注不会添加清理规则。"))
+                ContentUnavailableView("还没有关注的路径", systemImage: "star", description: Text("选中磁盘页的文件或文件夹，点右侧星标。"))
             } else {
                 List(model.watched, id: \.self) { path in
                     HStack {

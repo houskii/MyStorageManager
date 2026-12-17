@@ -15,7 +15,6 @@ enum Help {
         ("report", "查看空间变化、增长来源和清理建议。"),
         ("rules", "评估规则或用 set 修改指定规则。"),
         ("clean", "按规则或指定路径清理。建议先用 --dry-run 查看计划。"),
-        ("import-luma", "导入 LumaSweeper 清理记录，跳过已导入项。"),
         ("git", "按远端盘点仓库，预览或执行仓库操作。")
     ]
 
@@ -98,10 +97,11 @@ enum Help {
             """
         case "clean":
             syntax = """
-            [--rule 规则 ...] [--path 路径 ...] [--dry-run] [--yes] [--delete | --trash]
+            [--rule 规则 ...] [--path 路径 ...] [--ai] [--dry-run] [--yes] [--delete | --trash]
+            --ai 让已配置的 Agent 按规则筛选，需指定 --rule。即使 --dry-run 也会发送规则和候选元数据。
+            自定义自然语言规则必须使用 --ai。AI 计划按每条规则的处理方式执行，不接受全局覆盖。
             至少指定一个 --rule 或 --path，可重复。--delete 直接删除，--trash 移入废纸篓，--yes 跳过确认。
             """
-        case "import-luma": syntax = "[文件]\n默认使用 LumaSweeper 的 clean-records.json。"
         case "ai": syntax = "<路径> [--prompt]\n  msm ai --list\n--prompt 仅预览提示词，--list 列出已保存结果。"
         default:
             syntax = """
@@ -124,7 +124,6 @@ enum Help {
         case "report": example = "report --days 7"
         case "rules": example = "rules --id node.npx-stale"
         case "clean": example = "clean --rule node.npx-stale --dry-run"
-        case "import-luma": example = "import-luma ~/Downloads/clean-records.json"
         case "ai": example = "ai ~/Library/Caches --prompt"
         default: example = "git preview slim ~/code/project"
         }

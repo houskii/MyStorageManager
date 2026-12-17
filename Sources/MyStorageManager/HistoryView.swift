@@ -208,11 +208,6 @@ struct HistoryView: View {
                 HStack {
                     Text("清理记录").font(.title3.bold())
                     Spacer()
-                    Menu {
-                        Button("导入 LumaSweeper 记录") { model.importLuma() }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }.menuStyle(.borderlessButton).fixedSize().help("导入清理记录")
                 }
                 if model.runs.isEmpty {
                     Text("还没有清理记录").foregroundStyle(.secondary)

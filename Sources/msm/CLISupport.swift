@@ -108,7 +108,7 @@ extension Arguments {
             allowed = positional.count > 1 ? [] : ["--all", "--id"]
             count = positional.dropFirst().first == "set" ? 4...Int.max : 1...1
         case "clean":
-            allowed = ["--path", "--rule", "--dry-run", "--yes", "--trash", "--delete"]
+            allowed = ["--path", "--rule", "--ai", "--dry-run", "--yes", "--trash", "--delete"]
             count = 1...1
             if values("--path").isEmpty && values("--rule").isEmpty { throw SnapshotQueryError.invalid("需要 --rule 或 --path") }
         case "ai": allowed = has("--list") ? ["--list"] : ["--prompt"]; count = has("--list") ? 1...1 : 2...2

@@ -45,7 +45,6 @@ do {
     case "clean": try cli.clean()
     case "history": try cli.historyList()
     case "git": try cli.git()
-    case "import-luma": try cli.importLuma()
     case "ai": try cli.ai()
     default: throw SnapshotQueryError.invalid("未知命令：\(command)")
     }

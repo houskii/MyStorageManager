@@ -3,14 +3,12 @@ import SwiftUI
 
 struct StoragePage: View {
     @Environment(AppModel.self) private var model
-    @State private var sizes: [String:Int64] = [:]
+    @SceneStorage("settingsTab") private var settingsTab = SettingsTab.general
     @State private var warning: String?
     @State private var coverage: SnapshotCoverage?
     @State private var pending: String?
     @State private var loading = true
     private var sessions: [ScanSession] { model.sessions.filter { $0.root == model.primaryRoot } }
-    private let groups = ["目录与大文件缓存","快照数据","共享路径与索引","清理记录","空闲页","其他"]
-    private let colors: [Color] = [.indigo, .purple, .blue, .orange, .gray, .secondary]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,19 +19,30 @@ struct StoragePage: View {
             ScrollView {
                 HStack(alignment: .top, spacing: 18) {
                     VStack(spacing: 16) {
+                        WorkspaceCard("快照与缓存") { SnapshotStorageView(detailed: true) }
                         WorkspaceCard("扫描状态") { status }
-                        WorkspaceCard("快照与缓存") { breakdown }
                     }
                     VStack(spacing: 16) {
                         WorkspaceCard("收录范围") {
-                            if let coverage {
+                            if let warning {
+                                Text(warning).foregroundStyle(.orange)
+                            } else if loading {
+                                ProgressView().controlSize(.small)
+                            } else if model.latestSession == nil {
+                                Text("首次扫描后显示快照的收录范围。").foregroundStyle(.secondary)
+                            } else if let coverage {
                                 Text("深层目录 ≥ \(Format.bytes(coverage.directoryMinBytes)) · 大文件 ≥ \(Format.bytes(coverage.fileMinBytes))")
                                 Text("最近快照完整索引 \(coverage.fullIndexPaths.count) 个目录").foregroundStyle(.secondary)
                             } else { Text("旧快照只收录目录，无法追溯单文件。").foregroundStyle(.secondary) }
-                            Button("调整扫描范围") { model.navigate(page: .settings) }
+                            Button("调整扫描范围") {
+                                settingsTab = .scan
+                                model.navigate(page: .settings)
+                            }
                         }
                         WorkspaceCard("近期快照 · " + PathUtil.display(model.primaryRoot ?? "/")) {
-                            if sessions.isEmpty { Text("尚无快照").foregroundStyle(.secondary) }
+                            if sessions.isEmpty {
+                                Text(warning == nil ? "尚无快照" : "快照列表暂不可用").foregroundStyle(.secondary)
+                            }
                             ForEach(sessions.prefix(20)) { session in
                                 Button {
                                     model.navigate(page: .disk, path: session.root)
@@ -60,20 +69,26 @@ struct StoragePage: View {
                     }
                 }.padding(22)
             }
-        }.task(id: model.isScanning) {
-            guard let engine = model.engine, !model.isScanning else { return }
+        }.task(id: model.isScanning || model.isCleaning) {
+            guard let store = model.engine?.sessions else {
+                warning = "无法读取快照信息"
+                return
+            }
+            guard !model.isScanning, !model.isCleaning else { return }
             loading = true
             let root = model.primaryRoot ?? model.config.scanRoots.first ?? "/"
             let id = model.latestSession?.id
             do {
                 let result = try await Task.detached(priority: .utility) {
-                    let store = SessionStore(store: try Store(paths: engine.paths))
-                    return try (store.pendingCalibration(root: root), id.flatMap { try store.coverage(of: $0) }, store.storageUsage())
+                    try (store.pendingCalibration(root: root), id.flatMap { try store.coverage(of: $0) })
                 }.value
                 guard !Task.isCancelled else { return }
-                (pending,coverage,sizes) = result
+                (pending, coverage) = result
                 warning = nil
-            } catch { warning = error.localizedDescription }
+            } catch {
+                guard !Task.isCancelled else { return }
+                warning = error.localizedDescription
+            }
             loading = false
         }
     }
@@ -117,34 +132,143 @@ struct StoragePage: View {
                 .disabled(model.isScanning || model.isCleaning).buttonStyle(.borderedProminent)
         }
     }
+}
 
-    @ViewBuilder private var breakdown: some View {
-        if let warning { Text(warning).foregroundStyle(.red) }
-        else if loading { ProgressView() }
-        else {
-            let total = groups.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) }
-            HStack(alignment: .lastTextBaseline) {
-                Text(Format.bytes(total)).font(.system(size: 26, weight: .bold, design: .rounded))
-                Text("SQLite 主库").foregroundStyle(.secondary)
+/// 设置与详情共用同一统计口径，重读时保留上一次结果直到新数据就绪。
+struct SnapshotStorageView: View {
+    @Environment(AppModel.self) private var model
+    let detailed: Bool
+    @State private var report: StorageUsageReport?
+    @State private var error: String?
+
+    private var busy: Bool { model.isScanning || model.isCleaning }
+    private typealias Category = StorageUsageReport.Category
+
+    private func color(_ category: Category) -> Color {
+        switch category {
+        case .snapshot: .purple
+        case .paths: .blue
+        case .cache: WorkspaceStyle.accent
+        case .cleanup: .orange
+        case .free: .gray
+        case .other: .secondary
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let report {
+                summary(report)
+                if detailed { breakdown(report) }
+                if busy { Text("扫描或清理完成后更新占用。").font(.callout).foregroundStyle(.secondary) }
+            } else if let error {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            } else if busy {
+                Text("扫描或清理完成后统计占用。").foregroundStyle(.secondary)
+            } else {
+                ProgressView("正在统计快照占用…").controlSize(.small)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: busy) {
+            guard !busy else { return }
+            guard let paths = model.engine?.paths else {
+                error = "无法读取本地数据库"
+                return
+            }
+            do {
+                // dbstat 可能遍历大量页面，用独立连接避免占住界面的查询锁。
+                let usage = try await Task.detached(priority: .utility) {
+                    try SessionStore(store: Store(paths: paths)).storageUsageReport()
+                }.value
+                guard !Task.isCancelled else { return }
+                report = usage
+                error = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                report = nil
+                self.error = "无法统计快照占用：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    @ViewBuilder private func summary(_ usage: StorageUsageReport) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            metric("快照占用（含共享路径与索引）", value: usage.snapshotBytes, accent: true)
+            Spacer()
+            Text("\(usage.snapshotCount) 份快照")
+                .font(.headline).monospacedDigit()
+                .foregroundStyle(WorkspaceStyle.accent)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(WorkspaceStyle.accent.opacity(0.1), in: Capsule())
+            if !detailed {
+                Spacer()
+                metric("数据库磁盘占用", value: usage.diskBytes)
+            }
+        }
+        if usage.snapshotBytes == nil {
+            Text("无法分别统计快照、共享路径和缓存的大小。").font(.callout).foregroundStyle(.secondary)
+        } else if !detailed {
+            HStack(spacing: 20) {
+                category(.snapshot, usage: usage)
+                Divider().frame(height: 16)
+                category(.paths, usage: usage)
+                Divider().frame(height: 16)
+                category(.cache, usage: usage)
+            }
+        }
+        if !detailed {
+            Text("快照只保存扫描结果，不复制文件。分项按数据库页统计，磁盘占用还包括日志和共享内存文件。")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func metric(_ title: String, value: Int64?, accent: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            Text(value.map(Format.bytes) ?? "暂不可用")
+                .font(.system(size: 25, weight: .bold, design: .rounded))
+                .foregroundStyle(accent ? WorkspaceStyle.accent : Color.primary)
+                .monospacedDigit()
+        }
+    }
+
+    @ViewBuilder private func breakdown(_ usage: StorageUsageReport) -> some View {
+        Divider()
+        LabeledContent("数据库磁盘占用", value: usage.diskBytes.map(Format.bytes) ?? "暂不可用").font(.headline)
+        VStack(spacing: 7) {
+            LabeledContent("主文件", value: usage.mainBytes.map(Format.bytes) ?? "暂不可用")
+            LabeledContent("写入日志", value: usage.logBytes.map(Format.bytes) ?? "暂不可用")
+            LabeledContent("共享内存文件", value: usage.sharedMemoryBytes.map(Format.bytes) ?? "暂不可用")
+        }.monospacedDigit()
+        Divider()
+        LabeledContent("主库逻辑大小", value: Format.bytes(usage.logicalBytes)).font(.headline)
+        if usage.snapshotBytes != nil {
             GeometryReader { geo in
                 HStack(spacing: 0) {
-                    ForEach(groups.indices, id: \.self) { i in
-                        colors[i].frame(width: geo.size.width * CGFloat(sizes[groups[i]] ?? 0) / CGFloat(max(total,1)))
+                    ForEach(Category.allCases, id: \.self) { group in
+                        if let size = usage.pageBytes[group], usage.logicalBytes > 0 {
+                            color(group).frame(width: geo.size.width * CGFloat(size) / CGFloat(usage.logicalBytes))
+                        }
                     }
                 }
-            }.frame(height: 10).clipShape(Capsule())
-            ForEach(groups.indices, id: \.self) { i in
-                HStack {
-                    Circle().fill(colors[i]).frame(width: 9, height: 9)
-                    Text(groups[i])
-                    Spacer()
-                    Text(Format.bytes(sizes[groups[i]] ?? 0)).monospacedDigit()
+            }.frame(height: 9).clipShape(Capsule())
+            VStack(spacing: 7) {
+                ForEach(Category.allCases, id: \.self) { group in
+                    category(group, usage: usage)
                 }
             }
-            Divider()
-            LabeledContent("写入日志（另计）", value: Format.bytes(sizes["写入日志"] ?? 0))
-            Text("共享路径只计一次。主库按数据库逻辑页统计，日志大小随写入变化。").font(.callout).foregroundStyle(.secondary)
+        }
+        Text("分项按数据库页统计，含还没写回主文件的内容。所有快照共用的路径只算一次。")
+            .font(.callout).foregroundStyle(.secondary)
+    }
+
+    private func category(_ group: Category, usage: StorageUsageReport) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(color(group)).frame(width: 8, height: 8)
+            Text(group.rawValue).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Text(usage.pageBytes[group].map(Format.bytes) ?? "暂不可用").monospacedDigit()
         }
     }
 }

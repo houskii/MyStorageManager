@@ -5,7 +5,7 @@ public struct AIAnalysisService: Sendable {
     let engine: Engine
     public let store: AIAnalysisStore
 
-    /// 一个进程只保留一个常驻 dsh；command / arguments / 工作目录变化时关掉旧的再建新的。
+    /// 一个进程只保留一个常驻 Agent；command / arguments / 工作目录变化时关掉旧的再建新的。
     private static let acpRegistry = Locked<[String: ACPClient]>([:])
 
     public init(engine: Engine) {
@@ -51,9 +51,10 @@ public struct AIAnalysisService: Sendable {
         return (reply.trimmingCharacters(in: .whitespacesAndNewlines), Date().timeIntervalSince(started))
     }
 
-    // MARK: - 常驻 dsh
+    // MARK: - 常驻 Agent
 
     static func sharedACPClient(config: AIConfig, workDirectory: String) -> ACPClient {
+        let config = config.resolvedForLaunch
         let key = config.acpCommand + "\u{0}" + config.acpArguments.joined(separator: "\u{1F}") + "\u{0}" + workDirectory
         var discarded: [ACPClient] = []
         let client = acpRegistry.withValue { registry -> ACPClient in
@@ -64,7 +65,7 @@ public struct AIAnalysisService: Sendable {
                 command: config.acpCommand,
                 arguments: config.acpArguments,
                 workDirectory: workDirectory,
-                logPath: PathUtil.parent(workDirectory) + "/dsh-acp.log"
+                logPath: PathUtil.parent(workDirectory) + "/agent-acp.log"
             )
             registry[key] = client
             return client
@@ -76,6 +77,7 @@ public struct AIAnalysisService: Sendable {
     }
 
     static func existingACPClient(config: AIConfig, workDirectory: String) -> ACPClient? {
+        let config = config.resolvedForLaunch
         let key = config.acpCommand + "\u{0}" + config.acpArguments.joined(separator: "\u{1F}") + "\u{0}" + workDirectory
         return acpRegistry.withValue { $0[key] }
     }
@@ -91,6 +93,7 @@ public struct AIAnalysisService: Sendable {
 
     /// 只关闭某个工作目录下、由这份配置创建的常驻进程；别的实例不受影响。
     static func shutdownACPClient(config: AIConfig, workDirectory: String) {
+        let config = config.resolvedForLaunch
         let key = config.acpCommand + "\u{0}" + config.acpArguments.joined(separator: "\u{1F}") + "\u{0}" + workDirectory
         let client = acpRegistry.withValue { $0.removeValue(forKey: key) }
         client?.shutdown()

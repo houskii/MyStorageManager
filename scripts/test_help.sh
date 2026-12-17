@@ -17,7 +17,7 @@ check_help() {
     [[ ! -e "$MSM_HOME" ]]
 }
 check_help
-for cmd in scan ls diff sessions history habits advise ai autopilot report rules clean import-luma git; do
+for cmd in scan ls diff sessions history habits advise ai autopilot report rules clean git; do
     check_help "$cmd"
 done
 check_help rules set

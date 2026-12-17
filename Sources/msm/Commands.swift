@@ -278,6 +278,9 @@ struct Commands {
     func clean() throws {
         let ruleIDs = args.values("--rule")
         let paths = Set(args.values("--path").map(PathUtil.normalize))
+        guard !paths.contains(where: ProtectedPaths.permanentLock) else {
+            throw MSMError("启动盘和个人目录受永久保护，请指定具体子项")
+        }
         guard !ruleIDs.isEmpty || !paths.isEmpty else { throw MSMError("请用 --rule <规则ID> 或 --path <路径> 指定清理内容") }
         var plan: CleanupPlan
         if !ruleIDs.isEmpty {
@@ -295,6 +298,16 @@ struct Commands {
             })
         }
         let mode: DeletionMode = args.has("--delete") ? .delete : (args.has("--trash") ? .trash : engine.config.deletionMode)
+        if args.has("--ai") {
+            guard !ruleIDs.isEmpty, !args.has("--delete"), !args.has("--trash"),
+                  !plan.items.contains(where: { $0.action.kind == "command" }) else {
+                throw MSMError("--ai 仅支持路径类规则，按规则指定的方式处理。请勿同时传入 --delete 或 --trash")
+            }
+            let source = plan, config = engine.config, dir = engine.paths.aiWorkDirectory
+            plan = try waitForAI { try await AICleanup.plan(source, config: config, workDirectory: dir) }
+        } else if engine.config.customRules.contains(where: { ruleIDs.contains($0.id) && $0.cleanupInstruction?.isEmpty == false }) {
+            throw MSMError("自然语言规则需要 --ai，请先用 --ai --dry-run 核对清单")
+        }
         if args.json, args.has("--dry-run") || plan.items.isEmpty { return try Out.json(plan) }
         guard !plan.items.isEmpty else {
             Out.line("没有需要清理的项目。")
@@ -302,16 +315,24 @@ struct Commands {
         }
         if !args.json || !args.has("--yes") {
             let show = args.json ? Out.error : Out.line
-            show("■ 清理计划：\(plan.items.count) 项，预计 \(Format.bytes(plan.estimatedBytes))，方式：\(mode.title)")
+            show("■ 清理计划：\(plan.items.count) 项，预计 \(Format.bytes(plan.estimatedBytes))，方式：\(args.has("--ai") ? "按规则" : mode.title)")
             for item in plan.items {
                 show("  \(Out.pad(Format.bytes(item.estimatedBytes), 9, right: true))  [\(item.risk.title)] \(item.title)")
-                show("             \(item.reason)")
+                show("             \(item.mode(fallback: mode).title) · \(item.reason)")
+                if case .removeChildren(_, let paths) = item.action {
+                    for path in paths { show("             " + PathUtil.display(path)) }
+                }
             }
-            if mode == .trash, plan.items.contains(where: { !$0.alwaysDelete }) {
+            if !args.has("--ai"), mode == .trash, plan.items.contains(where: { !$0.alwaysDelete }) {
                 show("  注意：移入废纸篓不会立即释放空间，清空废纸篓后才释放；加 --delete 直接删除。")
             }
         }
         if args.has("--dry-run") { return }
+        for item in plan.items {
+            if let lock = engine.config.overlappingProtection(item.action.primaryPath), case .removePath = item.action {
+                throw MSMError("清理范围涉及受保护的项目 " + PathUtil.display(lock))
+            }
+        }
         guard Out.confirm("确认执行？", assumeYes: args.has("--yes")) else {
             if args.json { return try Out.json(["cancelled": true]) }
             Out.line("已取消。")
@@ -355,12 +376,6 @@ struct Commands {
             let gain = run.isRunning ? "进行中" : (run.volumeFreeBefore > 0 ? "卷 \(Format.delta(run.volumeGain))" : "")
             Out.line("  #\(Out.pad(String(run.id), 4)) \(Format.dateTime(run.startedAt))  \(Out.pad(run.source, 12))  \(Out.pad(Format.bytes(run.removedBytes), 9, right: true))  \(Out.pad(gain, 14))  \(run.succeeded)/\(run.failed)/\(run.skipped)  \(run.title)")
         }
-    }
-
-    func importLuma() throws {
-        let summary = try LumaImport.run(engine: engine, path: target.map(PathUtil.normalize) ?? LumaImport.defaultPath)
-        if args.json { return try Out.json(["imported": summary.imported, "skipped": summary.skipped]) }
-        Out.line("导入 \(summary.imported) 条 LumaSweeper 清理记录，跳过已导入 \(summary.skipped) 条。")
     }
 
     // MARK: - ai

@@ -36,8 +36,15 @@ public struct PlanItem: Codable, Identifiable, Hashable, Sendable {
     public var reason: String
     /// 不论删除方式设置，始终直接删除（例如清空废纸篓）。
     public var alwaysDelete: Bool
+    /// 已核准的单项处理方式。未设置时沿用本次计划的选择。
+    public var deletionMode: DeletionMode? = nil
+    public var aiFingerprint: [String: String]? = nil
 
-    public init(id: String, title: String, ruleID: String?, action: PlanAction, estimatedBytes: Int64, risk: RuleRisk, reason: String, alwaysDelete: Bool) {
+    public func mode(fallback: DeletionMode) -> DeletionMode {
+        alwaysDelete ? .delete : (deletionMode ?? fallback)
+    }
+
+    public init(id: String, title: String, ruleID: String?, action: PlanAction, estimatedBytes: Int64, risk: RuleRisk, reason: String, alwaysDelete: Bool, deletionMode: DeletionMode? = nil) {
         self.id = id
         self.title = title
         self.ruleID = ruleID
@@ -46,6 +53,7 @@ public struct PlanItem: Codable, Identifiable, Hashable, Sendable {
         self.risk = risk
         self.reason = reason
         self.alwaysDelete = alwaysDelete
+        self.deletionMode = deletionMode
     }
 }
 
@@ -92,13 +100,20 @@ public struct CleanupPlan: Codable, Sendable {
 /// 清理保护名单：结构性目录保护自身及其上级，敏感目录与用户名单保护整棵子树及其上级。
 /// 比较时不区分大小写（APFS 默认大小写不敏感，~/.SSH 与 ~/.ssh 是同一个目录）。
 public struct ProtectedPaths: Sendable {
+    /// 永久应用锁仅命中目录自身，不向子项传播，也不对这些目录写入文件系统标志。
+    public static let permanent = ["/", PathUtil.home]
+    public static func permanentLock(_ path: String) -> Bool {
+        let key = PathUtil.normalize(path).lowercased()
+        return permanent.contains { $0.lowercased() == key }
+    }
+
     private let exact: [String: String]
     private let subtrees: [(key: String, path: String)]
     private let allowedOutsideHome = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
 
     public init(config: AppConfig) {
-        let exactPaths = [
-            "/", "~", "~/Library", "~/Library/Caches", "~/Library/Application Support", "~/Library/Developer",
+        let exactPaths = Self.permanent + [
+            "~/Library", "~/Library/Caches", "~/Library/Application Support", "~/Library/Developer",
             "~/Library/Containers", "~/Library/Group Containers", "~/Documents", "~/Desktop", "~/Downloads",
             "~/Pictures", "~/Movies", "~/Music", "~/code", "~/.gradle", "~/.konan", "~/.npm", "~/.cache",
             "~/Library/Android/sdk", "~/.Trash"
@@ -107,7 +122,10 @@ public struct ProtectedPaths: Sendable {
         subtrees = ([
             "~/.ssh", "~/.gnupg", "~/Library/Keychains", "~/Library/Mobile Documents",
             "~/Library/Application Support/MyStorageManager", "~/Pictures/Photos Library.photoslibrary"
-        ] + config.protectedPaths).map(PathUtil.normalize).map { ($0.lowercased(), $0) }
+        ] + config.protectedPaths.flatMap { raw -> [String] in
+            let path = PathUtil.normalize(raw)
+            return [path, FileStat.realPath(path)].compactMap { $0 }
+        }).map(PathUtil.normalize).map { ($0.lowercased(), $0) }
     }
 
     /// 命中时返回原因（保护项路径或说明）。
@@ -138,5 +156,20 @@ public struct ProtectedPaths: Sendable {
             return "主目录之外"
         }
         return nil
+    }
+}
+
+extension AppConfig {
+    /// 返回包含此项、或被此项包含的用户保护路径。命令与仓库操作无法逐文件拆分。
+    public func overlappingProtection(_ path: String) -> String? {
+        guard !protectedPaths.isEmpty else { return nil }
+        let normalized = PathUtil.normalize(path)
+        let candidates = [normalized, FileStat.realPath(normalized)].compactMap { $0?.lowercased() }
+        return protectedPaths.map(PathUtil.normalize).first { root in
+            let keys = [root, FileStat.realPath(root)].compactMap { $0?.lowercased() }
+            return candidates.contains { candidate in
+                keys.contains { PathUtil.isSameOrAncestor($0, of: candidate) || PathUtil.isAncestor(candidate, of: $0) }
+            }
+        }
     }
 }

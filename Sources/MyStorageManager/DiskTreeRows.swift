@@ -73,13 +73,14 @@ struct DiskRowContent: View, Equatable {
     let only: Bool
     let git: String?
     let watched: Bool
+    let locked: Bool
     let selected: Bool
     @State private var hovering = false
     var activate: (Bool) -> Void
 
     static func == (a: Self, b: Self) -> Bool {
         a.line == b.line && a.layout == b.layout && a.net == b.net && a.only == b.only &&
-        a.git == b.git && a.watched == b.watched && a.selected == b.selected
+        a.git == b.git && a.watched == b.watched && a.locked == b.locked && a.selected == b.selected
     }
 
     private var row: DiskRow { line.row }
@@ -143,6 +144,13 @@ struct DiskRowContent: View, Equatable {
                 }
             Image(systemName: row.isDirectory ? "folder.fill" : "doc.fill")
                 .font(.system(size: 17)).foregroundStyle(color.gradient).frame(width: 20)
+                .overlay(alignment: .bottomTrailing) {
+                    if locked {
+                        Image(systemName: "lock.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(.primary)
+                            .padding(2).background(WorkspaceStyle.paper, in: Circle()).offset(x: 4, y: 3)
+                            .help("已保护")
+                    }
+                }
             Text(row.name).fontWeight(selected || line.open ? .semibold : .regular)
                 .foregroundStyle(selected ? DiskStyle.accent : Color.primary)
                 .lineLimit(1).truncationMode(.middle).layoutPriority(1)

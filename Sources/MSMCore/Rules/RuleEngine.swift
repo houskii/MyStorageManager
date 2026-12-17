@@ -81,7 +81,7 @@ public struct RuleEngine {
     /// 规则作用的路径（展开通配后的父目录或目标路径），用于把增长归因到规则。
     public func targetRoots(of rule: CleanupRule) -> [String] {
         switch rule.target {
-        case .paths(let paths): paths.flatMap { PathUtil.expandGlob($0) }
+        case .paths(let paths): rule.cleanupInstruction == nil ? paths.flatMap { PathUtil.expandGlob($0) } : paths.map(PathUtil.normalize)
         case .versioned(let target): target.parents.flatMap { PathUtil.expandGlob($0) }
         case .aged(let target): target.parents.flatMap { PathUtil.expandGlob($0) }
         case .command(let target): target.measurePaths.flatMap { PathUtil.expandGlob($0) }
@@ -137,12 +137,13 @@ public struct RuleEngine {
         var evaluation: RuleEvaluation
         switch rule.target {
         case .paths(let patterns):
-            let paths = patterns.flatMap { PathUtil.expandGlob($0) }
+            let paths = rule.cleanupInstruction == nil ? patterns.flatMap { PathUtil.expandGlob($0) }
+                : patterns.map(PathUtil.normalize).filter { FileStat.exists($0) }
             let candidates = paths.map { path -> RuleCandidate in
                 let size = sizeOf(path)
                 return RuleCandidate(
                     path: path, name: PathUtil.lastComponent(path), bytes: size.bytes, lastUsed: size.newest,
-                    family: nil, version: nil, decision: .remove, reasons: ["整目录清理"], referencedBy: [], sizeFromCache: size.fromCache
+                    family: nil, version: nil, decision: .remove, reasons: [rule.cleanupInstruction ?? "整目录清理"], referencedBy: [], sizeFromCache: size.fromCache
                 )
             }
             evaluation = RuleEvaluation(rule: rule, candidates: candidates, note: paths.isEmpty ? "本机不存在相关路径" : nil)
@@ -167,6 +168,11 @@ public struct RuleEngine {
         }
         evaluation.candidates = evaluation.candidates.map { candidate in
             guard candidate.decision == .remove, let hit = protected.protectingPath(for: candidate.path) else { return candidate }
+            if rule.isCustom, rule.cleanupInstruction?.isEmpty == false,
+               ProtectedPaths(config: AppConfig()).protectingPath(for: candidate.path) == nil,
+               !engine.config.protectedPaths.contains(where: {
+                   PathUtil.isSameOrAncestor(PathUtil.normalize($0).lowercased(), of: candidate.path.lowercased())
+               }) { return candidate }
             var copy = candidate
             copy.decision = .keep
             copy.reasons = ["受保护路径：\(PathUtil.display(hit))"]
@@ -369,6 +375,17 @@ public struct RuleEngine {
             if !rule.isCustom, let raw = rule.profilePath {
                 let path = PathUtil.normalize(raw)
                 guard FileStat.realPath(path).map(PathUtil.normalize) == path else { return false }
+            }
+            if rule.isCustom, rule.cleanupInstruction?.isEmpty == false {
+                guard item.aiFingerprint != nil, case .paths(let roots) = rule.target,
+                      case .removeChildren(let parent, let children) = item.action,
+                      roots.map(PathUtil.normalize).contains(parent), !children.isEmpty,
+                      item.deletionMode == (rule.cleanupMode ?? engine.config.deletionMode),
+                      !item.alwaysDelete, FileStat.lstat(parent)?.isSymlink == false else { return false }
+                return children.allSatisfy { path in
+                    PathUtil.normalize(path) == path && PathUtil.parent(path) == parent
+                    && FileStat.lstat(path)?.isSymlink == false
+                }
             }
             guard rule.isAICache else { return true }
             guard case .aged(let target) = rule.target, let pattern = target.namePattern,

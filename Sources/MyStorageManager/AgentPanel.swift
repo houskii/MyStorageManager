@@ -7,6 +7,10 @@ struct AgentPage: View {
     var body: some View {
         VStack(spacing: 0) {
             WorkspaceHeader(.agent) {
+                Button("配置 Agent") {
+                    model.navigate(page: .settings)
+                    model.settingsFocus = .ai
+                }
                 Button("编辑偏好") { model.navigate(page: .patrol) }
                 Button("选择开发类型") { model.navigate(page: .profiles) }.buttonStyle(.borderedProminent)
             }
@@ -88,25 +92,12 @@ struct PatrolEditor: View {
     @State var preferences: PatrolPreferences
     @State private var hour = 3
     @State private var retention = 14
-    @State private var retentionChanged = false
 
     var body: some View {
         VStack(spacing: 0) {
             WorkspaceHeader(.patrol) {
-                Button("取消") { model.navigate(page: .agent) }
-                Button("保存并试跑") {
-                    preferences.watch = model.config.patrol.watch
-                    model.updateConfig { config in
-                        config.patrol = preferences
-                        if retentionChanged {
-                            for rule in DeveloperProfile.ai.rules {
-                                config.ruleOverrides[rule.id, default: RuleOverride()].olderThanDays = retention
-                            }
-                        }
-                    }
-                    if retentionChanged { model.evaluateRules() }
-                    model.navigate(page: .agent)
-                }.buttonStyle(.borderedProminent)
+                Text("更改自动保存").font(.callout).foregroundStyle(.secondary)
+                Button("查看整盘分析") { model.navigate(page: .agent) }
             }
             ScrollView {
                 HStack(alignment: .top, spacing: 18) {
@@ -128,6 +119,16 @@ struct PatrolEditor: View {
                         Button("查看扫描成本") { model.navigate(page: .storage) }
                     }
                     WorkspaceCard("分析偏好") {
+                        HStack {
+                            AgentIcon(kind: model.config.ai.kind)
+                            Text(model.config.ai.backendTitle).lineLimit(1)
+                            Spacer()
+                            Button("配置 Agent") {
+                                model.navigate(page: .settings)
+                                model.settingsFocus = .ai
+                            }
+                        }
+                        Divider()
                         Picker("优先查看", selection: Binding(get: { preferences.priority ?? "growth" }, set: { preferences.priority = $0 })) {
                             Text("增长较快").tag("growth")
                             Text("经常清理").tag("history")
@@ -136,7 +137,15 @@ struct PatrolEditor: View {
                         Picker("重点增长阈值", selection: $preferences.minimumMB) {
                             ForEach([20, 100, 200, 500, 1000], id: \.self) { Text("\($0) MB").tag($0) }
                         }
-                        Picker("AI 临时文件保留期", selection: Binding(get: { retention }, set: { retention = $0; retentionChanged = true })) {
+                        Picker("AI 临时文件保留期", selection: Binding(get: { retention }, set: { days in
+                            retention = days
+                            model.updateConfig { config in
+                                for rule in DeveloperProfile.ai.rules {
+                                    config.ruleOverrides[rule.id, default: RuleOverride()].olderThanDays = days
+                                }
+                            }
+                            model.evaluateRules()
+                        })) {
                             ForEach(Array(Set([7,14,30,60,90,retention])).sorted(), id: \.self) { Text("\($0) 天").tag($0) }
                         }
                         Text("仅对已启用的 Codex 和 Claude 缓存规则生效。").font(.callout).foregroundStyle(.secondary)
@@ -147,11 +156,19 @@ struct PatrolEditor: View {
                         Text("告诉 Agent 你的习惯").font(.headline)
                         TextField("例如，保留正在使用的开发环境", text: $preferences.instructions, axis: .vertical)
                             .lineLimit(3...6).textFieldStyle(.roundedBorder)
-                        Text("试跑只读取现有快照，不启动扫描、发送请求或执行清理。").font(.callout).foregroundStyle(.secondary)
+
                     }
                 }.toggleStyle(.switch).padding(22)
             }
-        }.onAppear {
+        }
+        .onChange(of: preferences) { _, newValue in
+            model.updateConfig { config in
+                let watch = config.patrol.watch
+                config.patrol = newValue
+                config.patrol.watch = watch
+            }
+        }
+        .onAppear {
             hour = preferences.dailyHour ?? 3
             retention = model.config.ruleOverrides["ai.codex-tmp"]?.olderThanDays ?? 14
         }

@@ -56,8 +56,22 @@ public struct CleanupExecutor {
         rescanAfter: Bool = true,
         progress: ((CleanupProgress) -> Void)? = nil
     ) throws -> CleanupResult {
-        let mode = overrideMode ?? engine.config.deletionMode
-        let protected = ProtectedPaths(config: engine.config)
+        let fallback = overrideMode ?? engine.config.deletionMode
+        let mode = plan.items.first.map { $0.mode(fallback: fallback) } ?? fallback
+        if plan.items.contains(where: { $0.aiFingerprint != nil }),
+           !AICleanup.isUnchanged(plan) || !engine.rules.isCurrent(plan) {
+            throw MSMError("AI 筛选后文件或规则已变化，请重新生成清单")
+        }
+        let config = engine.config
+        let protected = ProtectedPaths(config: config)
+        // 即使来自 CLI 或旧的预览，也不允许把自然语言条件降级为整目录删除。
+        for item in plan.items {
+            guard let rule = config.customRules.first(where: { $0.id == item.ruleID }),
+                  rule.cleanupInstruction?.isEmpty == false else { continue }
+            guard engine.rules.isCurrent(CleanupPlan(title: plan.title, items: [item])) else {
+                throw MSMError("请先在清理候选中按 AI 规则生成明细")
+            }
+        }
         let volumeBefore = VolumeInfo.of(PathUtil.home).free
         let roots = (try? engine.cache.roots()) ?? []
         let affectedRoot = roots
@@ -72,6 +86,7 @@ public struct CleanupExecutor {
         let bytesTotal = max(0, plan.estimatedBytes)
         var completedBytes: Int64 = 0
         for (index, item) in plan.items.enumerated() {
+            let mode = item.mode(fallback: fallback)
             let entries = expectedEntries(for: item.action)
             let baseBytes = completedBytes
             let actualBytes = expectedBytes(for: item.action)
@@ -118,11 +133,20 @@ public struct CleanupExecutor {
                 record = outcome.record
                 rescannedPaths += outcome.rescanned
             case .command(let command):
+                let targets = command.measurePaths.flatMap { PathUtil.expandGlob($0) }
+                if let path = targets.first(where: { config.overlappingProtection($0) != nil }) {
+                    record.message = "命令涉及受保护的路径 " + PathUtil.display(path)
+                    break
+                }
                 runCommand(command, record: &record)
                 for path in command.measurePaths.flatMap({ PathUtil.expandGlob($0) }) where rescanIfDirectory(path) {
                     rescannedPaths.append(path)
                 }
             case .git(let operation):
+                if let path = config.overlappingProtection(operation.path) {
+                    record.message = "仓库操作涉及受保护的路径 " + PathUtil.display(path)
+                    break
+                }
                 let outcome = GitActions(engine: engine).execute(operation, mode: mode) { phase in
                     report(0, phase)
                 }

@@ -31,8 +31,14 @@ struct DiskHeader: View {
                 Image(systemName: "internaldrive").font(.system(size: 20)).foregroundStyle(.secondary)
                     .frame(width: 39, height: 39).background(.blue.opacity(0.075), in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(tree.map { $0.root == "/" ? "Macintosh HD" : PathUtil.display($0.root) } ?? "磁盘空间")
-                        .font(.system(size: 21, weight: .bold)).truncationMode(.middle)
+                    HStack(spacing: 7) {
+                        Text(tree.map { $0.root == "/" ? "Macintosh HD" : PathUtil.display($0.root) } ?? "磁盘空间")
+                            .font(.system(size: 21, weight: .bold)).truncationMode(.middle)
+                        if let root = tree?.root, model.isLocked(root) {
+                            Image(systemName: "lock.fill").foregroundStyle(WorkspaceStyle.accent)
+                                .help(ProtectedPaths.permanentLock(root) ? "永久保护此目录，子项可单独管理" : "已保护")
+                        }
+                    }
                     HStack(spacing: 8) {
                         Text("可用 ") + Text(Format.bytes(volume.free)).bold().foregroundColor(DiskStyle.accent)
                             + Text(" / " + Format.bytes(volume.total))
@@ -129,12 +135,39 @@ struct DiskToolbar: View {
     let sessions: [ScanSession]
     let width: CGFloat
 
+    let hasTree: Bool
+    let expandAll: () -> Void
+    let collapseAll: () -> Void
+    let reset: () -> Void
+    @State private var showFilters = true
+
     var body: some View {
-        @Bindable var model = model
-        HStack(spacing: 12) {
-            if width > 695 { Label("目录树", systemImage: "list.bullet.indent").fontWeight(.semibold) }
+        VStack(spacing: 0) {
+            actions
+            if showFilters { filters }
+        }
+        .font(.callout).lineLimit(1).padding(.horizontal, 18)
+    }
+
+    private var actions: some View {
+        HStack(spacing: width < 970 ? 8 : 12) {
+            if width > 1020 { Label("目录树", systemImage: "list.bullet.indent").fontWeight(.semibold) }
+            HStack(spacing: 5) {
+                Button(action: expandAll) {
+                    Label("全部展开", systemImage: "chevron.down.2")
+                }
+                .help("展开快照中所有符合筛选的项目，包括默认隐藏的项目")
+                Button(action: collapseAll) {
+                    Label("全部收起", systemImage: "chevron.up.2")
+                }
+                .help("收起所有子目录，恢复每层前 20 项及占上级超过 1% 的项目")
+            }
+            .buttonStyle(.bordered).foregroundStyle(DiskStyle.accent).fontWeight(.medium)
+            .disabled(!hasTree).fixedSize()
+            Divider().frame(height: 18)
             Toggle("仅看变化", isOn: $state.changesOnly).toggleStyle(.switch).controlSize(.small)
                 .disabled(period.from == nil && !state.changesOnly)
+                .help("显示占用发生变化的项目和它们的上级目录")
             Spacer(minLength: 0)
             Button {
                 state.comparing.toggle()
@@ -193,33 +226,95 @@ struct DiskToolbar: View {
                 if !state.query.isEmpty {
                     Button { state.query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                 }
-            }.padding(.horizontal, 8).frame(width: width > 850 ? 158 : 110, height: 28)
+            }.padding(.horizontal, 8).frame(width: width > 980 ? 172 : 120, height: 28)
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(DiskStyle.stroke))
                 .help("搜索快照及已展开目录中的名称或路径")
-            Menu {
-                Picker("大小", selection: $model.diskFilter.size) {
-                    ForEach(DiskSizeFilter.allCases) { Text($0.menuTitle).tag($0) }
-                }
-                Picker("变化", selection: $model.diskFilter.delta) {
-                    ForEach(DiskDeltaFilter.allCases) { Text($0.menuTitle).tag($0) }
-                }
-                Picker("占上级", selection: $model.diskFilter.share) {
-                    ForEach(DiskShareFilter.allCases) { Text($0.menuTitle).tag($0) }
-                }
-                Picker("建议", selection: $model.diskFilter.conclusion) {
-                    ForEach(DiskConclusionFilter.allCases) { Text($0.menuTitle).tag($0) }
-                }
-                Divider()
-                Button("清除筛选") { model.diskFilter = DiskFilter(); state.query = ""; state.changesOnly = false }
-            } label: {
-                Image(systemName: "line.3.horizontal.decrease").foregroundStyle(model.diskFilter.isActive ? DiskStyle.accent : Color.primary)
-            }.menuIndicator(.hidden).fixedSize().help("筛选目录")
+            Button { showFilters.toggle() } label: {
+                Label(model.diskFilter.isActive ? "已筛选" : "筛选", systemImage: "line.3.horizontal.decrease.circle")
+                    .foregroundStyle(showFilters || model.diskFilter.isActive ? DiskStyle.accent : Color.primary)
+            }
+            .help(showFilters ? "隐藏筛选栏" : "显示筛选栏")
             Button { state.showInspector.toggle() } label: {
                 Image(systemName: "sidebar.right").foregroundStyle(state.showInspector ? DiskStyle.accent : Color.secondary)
             }.help("详情栏")
         }
-        .font(.callout).lineLimit(1).padding(.horizontal, 20).frame(height: 55)
+        .frame(height: 50)
+    }
+
+    private var filters: some View {
+        @Bindable var model = model
+        return HStack(spacing: 12) {
+            DiskSizeSlider(value: $model.diskFilter.size)
+            Divider().frame(height: 18)
+            filterMenu(model.diskFilter.delta.barTitle, selection: $model.diskFilter.delta, options: DiskDeltaFilter.allCases,
+                       title: \.menuTitle, active: model.diskFilter.delta != .all)
+            filterMenu(model.diskFilter.share.barTitle, selection: $model.diskFilter.share, options: DiskShareFilter.allCases,
+                       title: \.menuTitle, active: model.diskFilter.share != .all)
+            filterMenu(model.diskFilter.conclusion.barTitle, selection: $model.diskFilter.conclusion, options: DiskConclusionFilter.allCases,
+                       title: \.menuTitle, active: model.diskFilter.conclusion != .all)
+            Spacer(minLength: 0)
+            Button("重置", action: reset)
+                .buttonStyle(.borderless)
+                .disabled(!model.diskFilter.isActive && state.query.isEmpty && !state.changesOnly)
+        }
+        .padding(.horizontal, 12).frame(height: 40)
+        .background(DiskStyle.accent.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
+        .padding(.bottom, 10)
+    }
+
+    private func filterMenu<Option: Hashable>(_ label: String, selection: Binding<Option>, options: [Option],
+                                               title: KeyPath<Option, String>, active: Bool) -> some View {
+        Menu {
+            Picker(label, selection: selection) {
+                ForEach(options, id: \.self) { Text($0[keyPath: title]).tag($0) }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(label)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(active ? DiskStyle.accent : Color.primary)
+            .padding(.horizontal, 9).frame(height: 26)
+            .background(active ? DiskStyle.accent.opacity(0.1) : WorkspaceStyle.paper, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(DiskStyle.stroke))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(label)
     }
 
     private func label(_ s: ScanSession) -> String { "#\(s.id)  " + Format.dateTime(s.finishedAt) }
+}
+
+/// 拖动时只更新读数，松开后再过滤整棵树。
+private struct DiskSizeSlider: View {
+    @Binding var value: DiskSizeFilter
+    @State private var preview: Double?
+
+    private var position: Binding<Double> {
+        Binding(get: { preview ?? Double(value.index) }, set: { next in
+            if preview != nil { preview = next }
+            else { value = DiskSizeFilter(index: Int(next.rounded())) }
+        })
+    }
+
+    var body: some View {
+        let current = DiskSizeFilter(index: Int(position.wrappedValue.rounded()))
+        HStack(spacing: 8) {
+            Text("大小").fixedSize()
+            Slider(value: position, in: 0...Double(DiskSizeFilter.steps.count - 1)) { editing in
+                if editing {
+                    preview = Double(value.index)
+                } else if let preview {
+                    value = DiskSizeFilter(index: Int(preview.rounded()))
+                    self.preview = nil
+                }
+            }
+            .controlSize(.small).frame(minWidth: 85, idealWidth: 160, maxWidth: 240)
+            .accessibilityLabel("最小占用").accessibilityValue(current.title)
+            Text(current.title).monospacedDigit().frame(width: 80, alignment: .leading)
+                .foregroundStyle(current == .all ? Color.secondary : DiskStyle.accent)
+        }
+        .help("按当前占用筛选，向左拖到底取消大小限制")
+    }
 }

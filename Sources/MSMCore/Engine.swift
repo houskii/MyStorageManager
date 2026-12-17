@@ -25,11 +25,13 @@ public final class Engine: @unchecked Sendable {
     public func updateConfig(_ change: (inout AppConfig) -> Void) throws {
         let previous = config
         let previousAI = previous.ai
-        change(&config)
+        var next = previous
+        change(&next)
         // 设置页每次出现时给输入框赋初值也会走到这里；配置没变就不写文件。
-        guard config != previous else { return }
-        scanner.config = config
-        try config.save(to: paths)
+        guard next != previous else { return }
+        try next.save(to: paths)
+        config = next
+        scanner.config = next
         // 命令、参数或后端变了才重建常驻进程；只改模型不用重启（下次会话会设置）。
         let restartAI = previousAI.backend != config.ai.backend
             || previousAI.acpCommand != config.ai.acpCommand

@@ -63,34 +63,22 @@ struct DiskFilter: Equatable {
     }
 }
 
-enum DiskSizeFilter: String, CaseIterable, Identifiable {
-    case all, mb10, mb100, gb1, gb10
+/// 按十进制分段，让 MB 与 GB 级的阈值都容易选中。
+struct DiskSizeFilter: Equatable {
+    static let steps: [Int64] = [0] + [1_000_000, 10_000_000, 100_000_000, 1_000_000_000,
+                                     10_000_000_000, 100_000_000_000].flatMap { unit in
+        (1...9).map { Int64($0) * unit }
+    } + [1_000_000_000_000]
+    static let all = DiskSizeFilter(index: 0)
+    let index: Int
 
-    var id: String { rawValue }
-
-    var menuTitle: String {
-        switch self {
-        case .all: "不限"
-        case .mb10: "≥ 10 MB"
-        case .mb100: "≥ 100 MB"
-        case .gb1: "≥ 1 GB"
-        case .gb10: "≥ 10 GB"
-        }
+    init(index: Int) {
+        self.index = min(max(0, index), Self.steps.count - 1)
     }
 
-    var barTitle: String {
-        self == .all ? "大小" : "大小 " + menuTitle
-    }
-
-    func matches(_ bytes: Int64) -> Bool {
-        switch self {
-        case .all: true
-        case .mb10: bytes >= 10_000_000
-        case .mb100: bytes >= 100_000_000
-        case .gb1: bytes >= 1_000_000_000
-        case .gb10: bytes >= 10_000_000_000
-        }
-    }
+    var bytes: Int64 { Self.steps[index] }
+    var title: String { index == 0 ? "不限" : "≥ " + Format.bytes(bytes) }
+    func matches(_ bytes: Int64) -> Bool { bytes >= self.bytes }
 }
 
 enum DiskDeltaFilter: String, CaseIterable, Identifiable {
@@ -111,7 +99,7 @@ enum DiskDeltaFilter: String, CaseIterable, Identifiable {
     }
 
     var barTitle: String {
-        self == .all ? "增量" : "增量：" + menuTitle
+        self == .all ? "变化" : menuTitle
     }
 
     func matches(_ row: DiskRow) -> Bool {
@@ -150,7 +138,7 @@ enum DiskShareFilter: String, CaseIterable, Identifiable {
     }
 
     var barTitle: String {
-        self == .all ? "占比" : "占比 " + menuTitle
+        self == .all ? "占上级" : "占上级 " + menuTitle
     }
 
     func matches(_ bytes: Int64, of total: Int64) -> Bool {
@@ -189,7 +177,7 @@ enum DiskConclusionFilter: String, CaseIterable, Identifiable {
     }
 
     var barTitle: String {
-        self == .all ? "结论" : "结论：" + menuTitle
+        self == .all ? "建议" : menuTitle
     }
 
     func matches(_ kind: DiskConclusionKind) -> Bool {
@@ -491,11 +479,16 @@ struct DiskView: View {
     private var key: String {
         "\(root)|\(period.from?.id ?? -1)|\(period.to?.id ?? -1)|\(model.lastOutcome?.session?.id ?? -1)"
     }
-    private var expanded: Set<String> {
-        get { state.changesOnly ? state.changedExpanded : state.expanded }
+    private var filtering: Bool {
+        model.diskFilter.isActive || !state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var expansion: DiskExpansion {
+        get { filtering ? state.filtered : (state.changesOnly ? state.changes : state.normal) }
         nonmutating set {
-            if state.changesOnly { state.changedExpanded = newValue }
-            else { state.expanded = newValue }
+            if filtering { state.filtered = newValue }
+            else if state.changesOnly { state.changes = newValue }
+            else { state.normal = newValue }
         }
     }
 
@@ -504,7 +497,10 @@ struct DiskView: View {
             VStack(spacing: 0) {
                 DiskHeader(tree: loadedKey == key ? tree : nil, period: period, width: geo.size.width)
                 DiskStatusBar()
-                DiskToolbar(state: state, period: period, sessions: sessions, width: geo.size.width)
+                DiskToolbar(state: state, period: period, sessions: sessions, width: geo.size.width,
+                            hasTree: tree != nil && loadedKey == key,
+                            expandAll: { expansion = DiskExpansion(mode: .all) },
+                            collapseAll: { expansion = DiskExpansion() }, reset: resetFilters)
                 Divider()
                 if model.roots.isEmpty {
                     EmptyState(symbol: "internaldrive", title: "还没有扫描快照", message: "扫描后可在目录树中查看占用和变化。",
@@ -521,17 +517,18 @@ struct DiskView: View {
         }
         .background(WorkspaceStyle.paper).tint(DiskStyle.accent)
         .task(id: key) { await load() }
-        .task(id: state.expanded) { await populate() }
+        .task(id: state.normal.opened) { await populate() }
         .onChange(of: model.diskSelection) { _, selection in
             if let path = selection.first, selection.count == 1,
-               PathUtil.parent(path) == model.browserPath && model.browserPath != root && !expanded.contains(model.browserPath) {
+               PathUtil.parent(path) == model.browserPath && model.browserPath != root,
+               expansion.mode == .manual, !expansion.opened.contains(model.browserPath) {
                 reveal(model.browserPath)
             }
         }
         .onChange(of: model.browserPath) { _, path in reveal(path) }
-        .onChange(of: state.changesOnly) { _, active in
-            if active, let tree { state.changedExpanded = Set(tree.children.keys) }
-        }
+        .onChange(of: model.diskFilter) { resetFilteredExpansion() }
+        .onChange(of: state.query) { resetFilteredExpansion() }
+        .onChange(of: state.changesOnly) { resetFilteredExpansion() }
         .onChange(of: model.page, initial: true) { _, page in
             if page == .diff { state.comparing = true }
         }
@@ -547,11 +544,12 @@ struct DiskView: View {
         if sort.key == .contribution && (period.net ?? 0) < 0 {
             sort.order = sort.order == .reverse ? .forward : .reverse
         }
-        let lines = tree.lines(expanded: expanded, only: state.changesOnly, query: state.query,
+        let lines = tree.lines(expansion: expansion, only: state.changesOnly, query: state.query,
                                filter: model.diskFilter, sort: sort, verdicts: verdicts)
         let marks = gitMarks
         let watched = Set(model.watched)
-        let selected = lines.filter { model.diskSelection.contains($0.id) }.map(\.row)
+        let selection = model.diskSelection
+        let selected = lines.compactMap { selection.contains($0.id) ? $0.row : nil }
         let currentPeriod = period
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -563,12 +561,17 @@ struct DiskView: View {
                             ScrollView {
                                 LazyVStack(spacing: 0) {
                                     ForEach(lines) { line in
-                                        DiskRowContent(line: line, layout: layout, net: currentPeriod.net, only: state.changesOnly,
-                                                       git: marks[line.id] ?? gitStatus(line.row), watched: watched.contains(line.id),
-                                                       selected: model.diskSelection.contains(line.id)) { name in
-                                            activate(line, name: name)
-                                        }.equatable()
-                                        .contextMenu { menu(line.row, selected: selected) }
+                                        VStack(spacing: 0) {
+                                            DiskRowContent(line: line, layout: layout, net: currentPeriod.net, only: state.changesOnly,
+                                                           git: marks[line.id] ?? gitStatus(line.row), watched: watched.contains(line.id),
+                                                           locked: model.isLocked(line.id), selected: selection.contains(line.id)) { name in
+                                                activate(line, name: name)
+                                            }.equatable()
+                                            .contextMenu { menu(line.row, selected: selected) }
+                                            ForEach(line.remainders) { more in
+                                                showRemaining(more, layout: layout)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -600,6 +603,19 @@ struct DiskView: View {
             Divider()
             footer(lines.count, tree: tree)
         }
+    }
+
+    private func showRemaining(_ more: DiskRemainder, layout: DiskColumns) -> some View {
+        Button {
+            expansion.revealed.insert(more.id)
+        } label: {
+            Label("显示其余 \(more.count) 项", systemImage: "ellipsis.circle")
+                .padding(.leading, 16 + min(CGFloat(more.depth) * layout.indent, layout.name - 96))
+                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(DiskStyle.accent)
+        .help("默认显示排序前 20 项和占上级超过 1% 的项目。点击显示这一层的全部项目。")
     }
 
     private func columns(_ layout: DiskColumns) -> some View {
@@ -650,12 +666,7 @@ struct DiskView: View {
                 Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).help(warning)
             }
             Spacer()
-            if !state.query.isEmpty || model.diskFilter.isActive { Button("清除筛选", action: resetFilters) }
-            Button {
-                expanded = expanded.isEmpty ? Set(tree.children.keys) : []
-            } label: {
-                Label(expanded.isEmpty ? "展开快照" : "全部收起", systemImage: "list.bullet.indent")
-            }
+            if filtering || state.changesOnly { Button("清除筛选", action: resetFilters) }
             Button("扫描与快照") { model.navigate(page: .storage) }
         }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.secondary)
             .lineLimit(1).padding(.horizontal, 21).frame(height: 37).background(.secondary.opacity(0.035))
@@ -717,6 +728,11 @@ struct DiskView: View {
         }
     }
 
+    private func resetFilteredExpansion() {
+        let defaults = DiskExpansion(mode: .matches)
+        if state.filtered != defaults { state.filtered = defaults }
+    }
+
     private func resetFilters() {
         model.diskFilter = DiskFilter()
         state.query = ""
@@ -730,8 +746,8 @@ struct DiskView: View {
         }
         model.diskSelection = [line.id]
         if name && line.branch {
-            if !expanded.insert(line.id).inserted { expanded.remove(line.id) }
-            else if !period.historical { model.loadGitStatuses(for: line.id) }
+            expansion.toggle(line)
+            if !line.open && !period.historical { model.loadGitStatuses(for: line.id) }
         }
     }
 
@@ -741,11 +757,16 @@ struct DiskView: View {
         if !period.historical && !rows.contains(where: \.removed) {
             Button("在 Finder 中显示") { rows.forEach { model.reveal($0.path) } }
             Button(model.isWatched(row.path) ? "取消关注" : "加入我的关注") { model.toggleWatch(row.path) }
+            if ProtectedPaths.permanentLock(row.path) {
+                Label("永久保护此目录", systemImage: "lock.fill")
+            } else {
+                Button(model.isLocked(row.path) ? "解除保护" : "添加保护锁") { model.toggleLock(row.path) }
+            }
             Button("AI 分析") { rows.forEach { model.analyze(path: $0.path) } }
             if let repo = model.repository(containing: row.path) {
                 Button("在 Git 页查看") { model.focusGit(worktree: repo.worktree.path) }
             }
-            if rows.allSatisfy({ !$0.isSkipped && $0.name != ".git" && model.aiResults[$0.path]?.reply.verdict != .forbid }) {
+            if rows.allSatisfy({ !$0.isSkipped && !model.isLocked($0.path) && $0.name != ".git" && model.aiResults[$0.path]?.reply.verdict != .forbid }) {
                 if rows.count == 1 && row.isDirectory {
                     Button(model.isCustom(row.path) ? "移出自定义清理项" : "加入自定义清理项") { model.toggleCustom(row.path) }
                 }
@@ -756,11 +777,7 @@ struct DiskView: View {
 
     private func reveal(_ path: String) {
         resetFilters()
-        var p = path
-        while PathUtil.isAncestor(root, of: p) {
-            state.expanded.insert(p)
-            p = PathUtil.parent(p)
-        }
+        state.normal.reveal(path, under: root)
         scrollTarget = model.diskSelection.first ?? path
     }
 
@@ -769,16 +786,16 @@ struct DiskView: View {
         let id = key, path = root, interval = period
         problem = nil
         let initial = state.root != path
-        if initial { state.expanded = [] }
-        var opening = state.expanded
-        for selection in model.diskSelection.union([model.browserPath]) {
-            var p = selection == model.browserPath ? selection : PathUtil.parent(selection)
-            while PathUtil.isAncestor(path, of: p) {
-                opening.insert(p)
-                p = PathUtil.parent(p)
+        if initial {
+            state.normal = DiskExpansion()
+            state.changes = DiskExpansion(mode: .matches)
+            state.filtered = DiskExpansion(mode: .matches)
+            for selection in model.diskSelection {
+                state.normal.reveal(PathUtil.parent(selection), under: path)
             }
+            if model.browserPath != path { state.normal.reveal(model.browserPath, under: path) }
         }
-        let paths = opening
+        let paths = state.normal.opened
         do {
             let result = try await Task.detached {
                 try DiskTree.read(root: path, period: interval, store: store, cache: cache, opening: paths, initial: initial)
@@ -787,8 +804,7 @@ struct DiskView: View {
             state.root = path
             tree = result
             loadedKey = id
-            state.expanded = opening.union(result.loaded.subtracting([path]))
-            state.changedExpanded = Set(result.children.keys)
+            if initial { state.normal.opened.formUnion(result.loaded.subtracting([path])) }
             if interval.from == nil { state.changesOnly = false }
             if initial && model.diskSelection.isEmpty, let largest = result.children[path]?.max(by: { $0.bytes < $1.bytes }) {
                 model.diskSelection = [largest.path]
@@ -804,7 +820,7 @@ struct DiskView: View {
 
     private func populate() async {
         guard let value = tree, let reader = model.reader, loadedKey == key, !period.historical else { return }
-        let paths = state.expanded.subtracting(value.loaded)
+        let paths = state.normal.opened.subtracting(value.loaded)
         guard !paths.isEmpty else { return }
         let id = key
         do {

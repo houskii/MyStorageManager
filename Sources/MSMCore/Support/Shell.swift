@@ -22,11 +22,17 @@ public enum Shell {
         return directories
     }()
 
+    static func agentSearchPath(_ program: String) -> String {
+        let folder = PathUtil.parent(program)
+        let extra = program.hasPrefix("/") && !folder.contains(":") && !searchDirectories.contains(folder) ? [folder] : []
+        return (searchDirectories + extra).joined(separator: ":")
+    }
+
     private static let resolvedCache = Locked<[String: String]>([:])
 
     public static func which(_ name: String) -> String? {
         if name.hasPrefix("/") { return FileManager.default.isExecutableFile(atPath: name) ? name : nil }
-        if let cached = resolvedCache.withValue({ $0[name] }) { return cached }
+        if let cached = resolvedCache.withValue({ $0[name] }), FileManager.default.isExecutableFile(atPath: cached) { return cached }
         for directory in searchDirectories {
             let candidate = directory + "/" + name
             if FileManager.default.isExecutableFile(atPath: candidate) {
@@ -68,6 +74,10 @@ public enum Shell {
         process.standardError = errPipe
         let inPipe = stdin.map { _ in Pipe() }
         process.standardInput = inPipe ?? FileHandle.nullDevice
+        if let inPipe {
+            // 命令在读取输入前退出时，用写入错误代替进程级 SIGPIPE。
+            _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        }
 
         let group = DispatchGroup()
         var outData = Data()
