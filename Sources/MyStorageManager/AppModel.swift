@@ -118,11 +118,36 @@ final class AppModel {
     private var customRulePaths = Set<String>()
     private var customRulesByPath: [String: CleanupRule] = [:]
 
-    var inventory: GitInventory?
+    // 不让 SwiftUI 的每个行闭包都捕获并比较一整份重新构建的 Git 路径字典。
+    private(set) var gitMarks: [String: String] = [:]
+    var inventory: GitInventory? {
+        didSet { gitMarks = makeGitMarks() }
+    }
+    private func makeGitMarks() -> [String: String] {
+        var marks = [String: String]()
+        var counts = [String: Int]()
+        for clone in inventory?.allClones ?? [] {
+            for worktree in clone.worktrees where worktree.exists {
+                let dirty = worktree.modifiedCount + worktree.untrackedCount
+                let suffix = dirty > 0 ? " · \(dirty) 修改" : ""
+                marks[worktree.path] = (worktree.isMain ? "Git" : "worktree") + suffix
+                var p = PathUtil.parent(worktree.path)
+                while p != "/" && !p.isEmpty {
+                    counts[p, default: 0] += 1
+                    p = PathUtil.parent(p)
+                }
+            }
+        }
+        for (path, count) in counts where marks[path] == nil { marks[path] = "\(count) 个 Git 仓库" }
+        return marks
+    }
     var isRefreshingGit = false
     var gitProgress: String?
 
     var sessions: [ScanSession] = []
+    private(set) var snapshotRevision = 0
+    private(set) var deletingSnapshots = false
+    var removalError: String?
     var runs: [CleanupRunRecord] = []
     var latestSession: ScanSession?
     var baselineChoice: BaselineChoice = .day7
@@ -134,7 +159,10 @@ final class AppModel {
     private(set) var ignoreSources: [String: String] = [:]
     private var ignoreSourceRequested = Set<String>()
 
-    var aiResults: [String: AIAnalysisResult] = [:]
+    private(set) var verdictRevision = 0
+    var aiResults: [String: AIAnalysisResult] = [:] {
+        didSet { verdictRevision += 1 }
+    }
     var aiRunning: [String: Date] = [:]
     var aiErrors: [String: String] = [:]
 
@@ -150,9 +178,9 @@ final class AppModel {
     var toast: String?
     var hasFullDiskAccess = Permissions.hasFullDiskAccess
 
-    init() {
+    init(paths: AppPaths = AppPaths()) {
         do {
-            let engine = try Engine()
+            let engine = try Engine(paths: paths)
             self.engine = engine
             readerStore = try? Store(paths: engine.paths)
         } catch {
@@ -199,7 +227,7 @@ final class AppModel {
     var reader: TreeCache? { readerStore.map(TreeCache.init(store:)) ?? engine?.cache }
     var readerCleanups: CleanupStore? { readerStore.map(CleanupStore.init(store:)) ?? engine?.cleanups }
     @ObservationIgnored private var preferenceRefresh: Task<Void, Never>?
-    private var configRevision = 0
+    private var configRevision = 0 { didSet { verdictRevision += 1 } }
     var config: AppConfig {
         _ = configRevision
         return engine?.config ?? AppConfig()
@@ -218,6 +246,11 @@ final class AppModel {
     var primaryRoot: String? {
         let paths = roots.map(\.path)
         return config.scanRoots.map(PathUtil.normalize).first { paths.contains($0) } ?? paths.min { $0.count < $1.count }
+    }
+
+    var diskRoot: String? {
+        roots.filter { PathUtil.isSameOrAncestor($0.path, of: browserPath) }
+            .max { $0.path.count < $1.path.count }?.path ?? primaryRoot
     }
 
     // MARK: - 导航
@@ -373,7 +406,7 @@ final class AppModel {
         volume = VolumeInfo.of(PathUtil.home)
         hasFullDiskAccess = Permissions.hasFullDiskAccess
         roots = (try? engine.cache.roots()) ?? []
-        sessions = (try? engine.sessions.sessions(limit: 200)) ?? []
+        sessions = (try? engine.sessions.sessions(limit: -1)) ?? []
         runs = (try? engine.cleanups.runs(limit: 200)) ?? []
         aiResults = Dictionary(engine.ai.store.all().map { ($0.path, $0) }, uniquingKeysWith: { a, b in
             a.analyzedAt >= b.analyzedAt ? a : b
@@ -386,6 +419,7 @@ final class AppModel {
 
     /// 规则评估或配置变化后重建一次文件夹和自定义路径索引，磁盘表只读缓存。
     private func rebuildFolderCaches() {
+        verdictRevision += 1
         guard let engine else {
             ruleFolders = []
             customFolders = []
@@ -403,6 +437,49 @@ final class AppModel {
             }
         }
         customRulePaths = Set(customRulesByPath.keys)
+    }
+
+    func removeSnapshots(_ request: SnapshotRemoval) {
+        guard let engine, !deletingSnapshots, !isScanning, !isCleaning else {
+            removalError = "请等待当前任务完成后重试"
+            return
+        }
+        deletingSnapshots = true
+        removalError = nil
+        Task {
+            defer { deletingSnapshots = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try engine.sessions.deleteSnapshots(request)
+                }.value
+            } catch {
+                removalError = error.localizedDescription
+                if (try? engine.sessions.sessions(limit: -1)) == sessions { return }
+            }
+            // 也处理确认期间 CLI 已更改列表的情况，旧的异步分析不可覆盖新结果。
+            pendingPatrol = nil
+            resetPatrol()
+            report = nil
+            reportError = nil
+            lastOutcome = nil
+            cleanupResult = nil
+            let comparedIDs = [diffState.fromID, diffState.toID].compactMap { $0 }
+            snapshotRevision += 1
+            reloadLocal()
+            let activeRoot = diskRoot
+            let missing = comparedIDs.contains { id in !sessions.contains { $0.id == id } }
+            let canCompare = sessions.lazy.filter { $0.root == activeRoot }.prefix(2).count == 2
+            if missing || !canCompare {
+                diffState.comparing = false
+                diffState.fromID = nil
+                diffState.toID = nil
+                diffState.changesOnly = false
+                if diskFilter.delta != .all { diskFilter.delta = .all }
+                if let key = diskSortOrder.first?.key, !canCompare && (key == .delta || key == .contribution) {
+                    diskSortOrder = [.init(.bytes, order: .reverse)]
+                }
+            }
+        }
     }
 
     func reloadBaseline() {
@@ -456,7 +533,7 @@ final class AppModel {
 
     func checkSchedule() {
         let prefs = config.patrol
-        guard !isScanning, !isCleaning, !patrolBusy, page != .cleanup,
+        guard !isScanning, !isCleaning, !deletingSnapshots, !patrolBusy, page != .cleanup,
               prefs.due(lastAttempt: lastAttempt, lastScan: latestSession?.finishedAt) else { return }
         if prefs.powerOnly != false {
             guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
@@ -536,6 +613,7 @@ final class AppModel {
         reportGeneration += 1
         let generation = reportGeneration
         guard let engine else { return }
+        guard latestSession != nil else { report = nil; reportError = nil; return }
         refreshAdvice()
 
         let evaluations = evaluations.isEmpty ? nil : evaluations
@@ -561,7 +639,7 @@ final class AppModel {
     // MARK: - 扫描
 
     func scan(path: String? = nil, full: Bool = false, scheduled: Bool = false) {
-        guard let engine, !isScanning, !isCleaning else { return }
+        guard let engine, !isScanning, !isCleaning, !deletingSnapshots else { return }
         let target = PathUtil.normalize(path ?? config.scanRoots.first ?? primaryRoot ?? "/")
         isScanning = true
         cleanupResult = nil
@@ -747,6 +825,7 @@ final class AppModel {
 
     func execute(_ plan: CleanupPlan, mode: DeletionMode) {
         guard engine != nil, !plan.items.isEmpty else { return }
+        guard !deletingSnapshots else { toast = "请等待快照删除完成"; return }
         guard !lockBusy else { toast = "请等待保护锁操作完成"; return }
         guard !isScanning else {
             toast = "扫描完成后再清理"

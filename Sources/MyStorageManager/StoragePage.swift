@@ -8,7 +8,7 @@ struct StoragePage: View {
     @State private var coverage: SnapshotCoverage?
     @State private var pending: String?
     @State private var loading = true
-    private var sessions: [ScanSession] { model.sessions.filter { $0.root == model.primaryRoot } }
+    private var busy: Bool { model.isScanning || model.isCleaning || model.deletingSnapshots }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,43 +39,18 @@ struct StoragePage: View {
                                 model.navigate(page: .settings)
                             }
                         }
-                        WorkspaceCard("近期快照 · " + PathUtil.display(model.primaryRoot ?? "/")) {
-                            if sessions.isEmpty {
-                                Text(warning == nil ? "尚无快照" : "快照列表暂不可用").foregroundStyle(.secondary)
-                            }
-                            ForEach(sessions.prefix(20)) { session in
-                                Button {
-                                    model.navigate(page: .disk, path: session.root)
-                                    model.diffState.comparing = true
-                                    model.diffState.toID = session.id
-                                    model.diffState.fromID = sessions.first { $0.finishedAt < session.finishedAt }?.id
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text("#\(session.id)   " + Format.dateTime(session.finishedAt)).fontWeight(.medium)
-                                            Text((session.scheduled ? "定时 · " : "") + (session.mode == "full" ? "全量" : "增量") + " · 读取 \(session.directoriesRead) 个目录 · " + Format.duration(session.finishedAt.timeIntervalSince(session.startedAt)))
-                                                .font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Text(Format.bytes(session.totalBytes)).monospacedDigit().bold()
-                                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                                    }.contentShape(Rectangle())
-                                }.buttonStyle(.plain).help(session.note ?? "打开快照")
-                                Divider()
-                            }
-                            Text("近 14 天全部保留，之后每天一份，180 天后每周一份。清理记录引用的快照额外保留。")
-                                .foregroundStyle(.secondary).font(.callout)
-                        }
+                        SnapshotManager()
                     }
                 }.padding(22)
             }
-        }.task(id: model.isScanning || model.isCleaning) {
+        }.task(id: "\(busy)-\(model.snapshotRevision)") {
             guard let store = model.engine?.sessions else {
                 warning = "无法读取快照信息"
                 return
             }
-            guard !model.isScanning, !model.isCleaning else { return }
+            guard !busy else { return }
             loading = true
+            coverage = nil
             let root = model.primaryRoot ?? model.config.scanRoots.first ?? "/"
             let id = model.latestSession?.id
             do {
@@ -122,14 +97,16 @@ struct StoragePage: View {
         } else if let latest = model.latestSession {
             Text("最近更新 · " + Format.dateTime(latest.finishedAt))
             if let note = latest.note { Text(note).foregroundStyle(.secondary) }
-        } else { Text("首次扫描会建立完整的目录缓存。").foregroundStyle(.secondary) }
+        } else {
+            Text(model.roots.isEmpty ? "首次扫描会建立完整的目录缓存。" : "已保留目录缓存，下次扫描将建立新快照。").foregroundStyle(.secondary)
+        }
         Divider()
         HStack {
             Text(model.config.patrol.scheduleLabel)
             Spacer()
             Button("配置") { model.navigate(page: .patrol) }
             Button(pending == nil ? "智能扫描" : "继续校准") { model.scan() }
-                .disabled(model.isScanning || model.isCleaning).buttonStyle(.borderedProminent)
+                .disabled(busy).buttonStyle(.borderedProminent)
         }
     }
 }
@@ -141,7 +118,7 @@ struct SnapshotStorageView: View {
     @State private var report: StorageUsageReport?
     @State private var error: String?
 
-    private var busy: Bool { model.isScanning || model.isCleaning }
+    private var busy: Bool { model.isScanning || model.isCleaning || model.deletingSnapshots }
     private typealias Category = StorageUsageReport.Category
 
     private func color(_ category: Category) -> Color {
@@ -170,7 +147,7 @@ struct SnapshotStorageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: busy) {
+        .task(id: "\(busy)-\(model.snapshotRevision)") {
             guard !busy else { return }
             guard let paths = model.engine?.paths else {
                 error = "无法读取本地数据库"
@@ -206,7 +183,10 @@ struct SnapshotStorageView: View {
                 metric("数据库磁盘占用", value: usage.diskBytes)
             }
         }
-        if usage.snapshotBytes == nil {
+        if usage.snapshotCount == 0 {
+            Text("当前没有快照。上方占用包括空表和索引，已释放的数据库页可再次使用。")
+                .font(.callout).foregroundStyle(.secondary)
+        } else if usage.snapshotBytes == nil {
             Text("无法分别统计快照、共享路径和缓存的大小。").font(.callout).foregroundStyle(.secondary)
         } else if !detailed {
             HStack(spacing: 20) {
@@ -218,6 +198,7 @@ struct SnapshotStorageView: View {
             }
         }
         if !detailed {
+            Button("管理快照") { model.navigate(page: .storage) }.buttonStyle(.link)
             Text("快照只保存扫描结果，不复制文件。分项按数据库页统计，磁盘占用还包括日志和共享内存文件。")
                 .font(.callout).foregroundStyle(.secondary)
         }
@@ -270,5 +251,86 @@ struct SnapshotStorageView: View {
             Spacer(minLength: 4)
             Text(usage.pageBytes[group].map(Format.bytes) ?? "暂不可用").monospacedDigit()
         }
+    }
+}
+
+private struct SnapshotManager: View {
+    @Environment(AppModel.self) private var model
+    @State private var pending: SnapshotRemoval?
+    private var busy: Bool { model.isScanning || model.isCleaning || model.deletingSnapshots }
+
+    var body: some View {
+        WorkspaceCard("") {
+            HStack {
+                Text("全部快照 · \(model.sessions.count)").font(.title3.bold())
+                Spacer()
+                if model.deletingSnapshots {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("清空全部", role: .destructive) { pending = .all(model.sessions) }
+                        .disabled(busy || model.sessions.isEmpty)
+                }
+            }
+            if let error = model.removalError { Text(error).foregroundStyle(.orange) }
+            if model.sessions.isEmpty {
+                Text("暂无快照").foregroundStyle(.secondary)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(model.sessions) { session in
+                        Divider()
+                        HStack(spacing: 12) {
+                            Button { open(session) } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("#\(session.id)   " + Format.dateTime(session.finishedAt)).fontWeight(.medium)
+                                        Text(PathUtil.display(session.root) + " · " + (session.scheduled ? "定时 · " : "") +
+                                             (session.mode == "full" ? "全量" : "增量") + " · " + Format.duration(session.finishedAt.timeIntervalSince(session.startedAt)))
+                                            .lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(Format.bytes(session.totalBytes)).monospacedDigit().help("扫描到的文件总量")
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(session.note ?? "打开快照")
+                            Button(role: .destructive) { pending = .one(session) } label: {
+                                Image(systemName: "trash").frame(width: 24, height: 28).contentShape(Rectangle())
+                            }.buttonStyle(.borderless).help("删除快照 #\(session.id)")
+                        }.padding(.vertical, 9).disabled(busy)
+                    }
+                }
+                Text("近 14 天全部保留，之后每天一份，180 天后每周一份。自动清理会保留清理记录引用的快照。")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+        }
+        .alert(title, isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+               presenting: pending) { request in
+            Button("取消", role: .cancel) {}
+            Button("确认删除", role: .destructive) { model.removeSnapshots(request) }
+        } message: { request in
+            Text(details(request) + "\n删除后无法恢复，相关快照对比将失效。文件、目录缓存和清理记录都会保留。")
+        }
+    }
+
+    private var title: String {
+        switch pending {
+        case .one(let session): "删除快照 #\(session.id)？"
+        case .all(let list): "清空全部 \(list.count) 份快照？"
+        case nil: ""
+        }
+    }
+
+    private func details(_ request: SnapshotRemoval) -> String {
+        switch request {
+        case .one(let session): PathUtil.display(session.root) + " · " + Format.dateTime(session.finishedAt)
+        case .all: "将删除所有扫描范围的快照，包括清理记录引用的快照。"
+        }
+    }
+
+    private func open(_ session: ScanSession) {
+        model.navigate(page: .disk, path: session.root)
+        let previous = model.sessions.first { $0.root == session.root && $0.finishedAt < session.finishedAt }
+        model.diffState.comparing = previous != nil
+        model.diffState.toID = session.id
+        model.diffState.fromID = previous?.id
     }
 }

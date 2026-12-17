@@ -16,6 +16,7 @@ struct DiskHeader: View {
         if let advice = model.advice, advice.from == period.from?.id, advice.session.id == period.to?.id {
             return advice.summary
         }
+        if period.to == nil && tree != nil { return "当前显示扫描缓存，重新扫描后生成快照。" }
         guard let net = period.net else { return tree == nil ? "扫描后可查看空间分布和变化" : "暂无可比快照，已显示当前占用" }
         var text = "\(period.title)全盘已用空间净变化 \(DiskPeriod.signed(net))"
         if let tree, let item = tree.children[tree.root]?.max(by: { $0.deltaSortKey < $1.deltaSortKey }),
@@ -50,7 +51,7 @@ struct DiskHeader: View {
                 Spacer(minLength: 2)
                 Button { model.scan(path: tree?.root) } label: {
                     Label(model.isScanning ? "扫描中" : "智能扫描", systemImage: "viewfinder")
-                }.disabled(model.isScanning || model.isCleaning)
+                }.disabled(model.isScanning || model.isCleaning || model.deletingSnapshots)
                 Button {
                     if model.config.enabledRuleCount == 0 { model.navigate(page: .profiles) }
                     else { model.openCleanup(scope: tree?.root) }
@@ -63,12 +64,12 @@ struct DiskHeader: View {
                 }.buttonStyle(.borderedProminent)
             }.controlSize(.large)
             if let tree { capacity(tree) }
-            Button { model.navigate(page: .agent) } label: {
+            Button { model.navigate(page: period.to == nil ? .storage : .agent) } label: {
                 HStack(spacing: 10) {
                     Label("本地分析", systemImage: "sparkles").bold()
                     Text(message).foregroundStyle(Color.primary)
                     Spacer(minLength: 4)
-                    Text("查看分析").bold()
+                    Text(period.to == nil ? "扫描与快照" : "查看分析").bold()
                     Image(systemName: "arrow.right")
                 }.font(.callout).foregroundStyle(DiskStyle.accent)
                     .padding(.horizontal, 14).frame(height: 44)
@@ -136,8 +137,8 @@ struct DiskToolbar: View {
     let width: CGFloat
 
     let hasTree: Bool
-    let expandAll: () -> Void
-    let collapseAll: () -> Void
+    let expandedAll: Bool
+    let toggleAll: () -> Void
     let reset: () -> Void
     @State private var showFilters = true
 
@@ -152,16 +153,10 @@ struct DiskToolbar: View {
     private var actions: some View {
         HStack(spacing: width < 970 ? 8 : 12) {
             if width > 1020 { Label("目录树", systemImage: "list.bullet.indent").fontWeight(.semibold) }
-            HStack(spacing: 5) {
-                Button(action: expandAll) {
-                    Label("全部展开", systemImage: "chevron.down.2")
-                }
-                .help("展开快照中所有符合筛选的项目，包括默认隐藏的项目")
-                Button(action: collapseAll) {
-                    Label("全部收起", systemImage: "chevron.up.2")
-                }
-                .help("收起所有子目录，恢复每层前 20 项及占上级超过 1% 的项目")
+            Button(action: toggleAll) {
+                Label(expandedAll ? "全部收起" : "全部展开", systemImage: expandedAll ? "chevron.up.2" : "chevron.down.2")
             }
+            .help(expandedAll ? "收起所有子目录并恢复默认显示" : "展开已收录的全部匹配项目，包括 0 B 项")
             .buttonStyle(.bordered).foregroundStyle(DiskStyle.accent).fontWeight(.medium)
             .disabled(!hasTree).fixedSize()
             Divider().frame(height: 18)
@@ -218,6 +213,7 @@ struct DiskToolbar: View {
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(.secondary.opacity(0.35)))
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
+            .disabled(sessions.count < 2)
             .accessibilityLabel("快照基准").accessibilityValue(period.title)
             .help("较上次或近 1、3、7、14、30 天。缺少基准的范围不可选。")
             HStack(spacing: 5) {
@@ -248,6 +244,7 @@ struct DiskToolbar: View {
             Divider().frame(height: 18)
             filterMenu(model.diskFilter.delta.barTitle, selection: $model.diskFilter.delta, options: DiskDeltaFilter.allCases,
                        title: \.menuTitle, active: model.diskFilter.delta != .all)
+                .disabled(period.from == nil && model.diskFilter.delta == .all)
             filterMenu(model.diskFilter.share.barTitle, selection: $model.diskFilter.share, options: DiskShareFilter.allCases,
                        title: \.menuTitle, active: model.diskFilter.share != .all)
             filterMenu(model.diskFilter.conclusion.barTitle, selection: $model.diskFilter.conclusion, options: DiskConclusionFilter.allCases,

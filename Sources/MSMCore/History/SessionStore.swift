@@ -90,9 +90,9 @@ public final class SessionStore: @unchecked Sendable {
     public func sessions(root: String? = nil, limit: Int = 200) throws -> [ScanSession] {
         var result: [ScanSession] = []
         if let root {
-            try db.query("SELECT \(Self.columns) FROM session WHERE root = ? ORDER BY finished_at DESC LIMIT ?", [root, limit]) { result.append(Self.read($0)) }
+            try db.query("SELECT \(Self.columns) FROM session WHERE root = ? ORDER BY finished_at DESC, id DESC LIMIT ?", [root, limit]) { result.append(Self.read($0)) }
         } else {
-            try db.query("SELECT \(Self.columns) FROM session ORDER BY finished_at DESC LIMIT ?", [limit]) { result.append(Self.read($0)) }
+            try db.query("SELECT \(Self.columns) FROM session ORDER BY finished_at DESC, id DESC LIMIT ?", [limit]) { result.append(Self.read($0)) }
         }
         return result
     }
@@ -179,15 +179,67 @@ public final class SessionStore: @unchecked Sendable {
             // sessions() 按时间倒序，每个桶里第一个遇到的就是最后一份。
             if !keepers.insert(bucket).inserted { doomed.append(session.id) }
         }
-        for id in doomed { try delete(sessionID: id) }
+        for id in doomed { try removeOne(id) }
+        if !doomed.isEmpty { try removeUnusedPaths() }
         return doomed.count
     }
 
+    private func removeOne(_ id: Int64) throws {
+        try rebaseVersions(removing: id)
+        // SQLite 可以复用最后一份快照的编号，清理记录不能误指向新快照。
+        try db.run("UPDATE cleanup_run SET session_before = NULL WHERE session_before = ?", [id])
+        try db.run("UPDATE cleanup_run SET session_after = NULL WHERE session_after = ?", [id])
+        try db.run("DELETE FROM snapshot WHERE session = ?", [id])
+        try db.run("DELETE FROM session WHERE id = ?", [id])
+    }
+
+    private func removeUnusedPaths() throws {
+        try db.execute("""
+        DELETE FROM spath WHERE id NOT IN (
+            SELECT path FROM snapshot UNION SELECT path FROM snapshot_version
+            UNION SELECT root FROM snapshot_index UNION SELECT root FROM snapshot_version
+        )
+        """)
+    }
+
     public func delete(sessionID: Int64) throws {
+        guard let existing = try session(id: sessionID) else { return }
+        try deleteSnapshots(.one(existing))
+    }
+
+    /// 以确认时看到的列表为准。其他进程在确认期间创建的快照不能被一并删除。
+    public func deleteSnapshots(_ request: SnapshotRemoval) throws {
+        let lock = open(databasePath + ".scan.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard lock >= 0 else { throw MSMError("无法获取快照写入锁") }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw MSMError("扫描进行中，请稍后重试") }
         try db.scanWrite {
-            try rebaseVersions(removing: sessionID)
-            try db.run("DELETE FROM snapshot WHERE session = ?", [sessionID])
-            try db.run("DELETE FROM session WHERE id = ?", [sessionID])
+            guard try db.scalarInt("SELECT 1 FROM cleanup_run WHERE finished_at IS NULL LIMIT 1") == nil else {
+                throw MSMError("清理进行中，请稍后重试")
+            }
+            let stale = MSMError("快照列表已变化，请重新确认")
+            switch request {
+            case .one(let expected):
+                guard try session(id: expected.id) == expected else { throw stale }
+                try removeOne(expected.id)
+                try removeUnusedPaths()
+            case .all(let expected):
+                guard try sessions(limit: -1) == expected else { throw stale }
+                try db.execute("""
+                UPDATE cleanup_run SET session_before = NULL, session_after = NULL
+                WHERE session_before IS NOT NULL OR session_after IS NOT NULL;
+                DELETE FROM snapshot_version;
+                DELETE FROM snapshot_index;
+                DELETE FROM snapshot;
+                DELETE FROM session;
+                DELETE FROM spath;
+                """)
+            }
         }
     }
+}
+
+public enum SnapshotRemoval: Sendable {
+    case one(ScanSession)
+    case all([ScanSession])
 }

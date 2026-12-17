@@ -9,12 +9,14 @@ struct DiskExpansion: Equatable {
 
     var opened = Set<String>()
     var revealed = Set<String>()
+    var zeros = Set<String>()
     private(set) var stopped = Set<String>()
 
     mutating func toggle(_ line: DiskLine) {
         let path = line.id
         if line.open {
             opened = opened.filter { !PathUtil.isSameOrAncestor(path, of: $0) }
+            zeros = zeros.filter { !PathUtil.isSameOrAncestor(path, of: $0) }
             revealed = revealed.filter { !PathUtil.isSameOrAncestor(path, of: $0) }
         } else {
             opened.insert(path)
@@ -29,12 +31,12 @@ struct DiskExpansion: Equatable {
             opened.insert(parent)
             parent = PathUtil.parent(parent)
             revealed.insert(parent)
+            zeros.insert(parent)
         }
-        revealed.insert(path)
     }
 }
 
-/// 普通浏览、仅看变化和临时筛选各自保留展开状态。
+/// 普通浏览、仅看变化和文字搜索分别记忆层级。调节筛选项只改变可见行。
 @Observable
 final class SnapshotDiffState {
     var fromID: Int64?
@@ -43,7 +45,16 @@ final class SnapshotDiffState {
     var changesOnly = false
     var normal = DiskExpansion()
     var changes = DiskExpansion(mode: .matches)
-    var filtered = DiskExpansion(mode: .matches)
+    var search = DiskExpansion(mode: .matches)
+    var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var expansion: DiskExpansion {
+        get { searching ? search : (changesOnly ? changes : normal) }
+        set {
+            if searching { search = newValue }
+            else if changesOnly { changes = newValue }
+            else { normal = newValue }
+        }
+    }
     var root: String?
     var query = ""
     var showInspector = true
@@ -79,7 +90,10 @@ struct DiskPeriod: Equatable {
 
 /// Snapshot rows form an index for filtering collapsed branches. Only opened directories
 /// need the cache's smaller entries and large files. Historical comparisons stay read-only.
-struct DiskTree {
+struct DiskTree: Equatable {
+    // SwiftUI 比较树时只看版本，避免递归比较快照字典。
+    private(set) var revision = UUID()
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.revision == rhs.revision }
     let root: String
     var total: Int64
     var children: [String: [DiskRow]] = [:]
@@ -87,6 +101,11 @@ struct DiskTree {
     var composition: [DiskRow] = []
     var warning: String?
     private var indexed: [String: DiskRow] = [:]
+
+    init(root: String, total: Int64) {
+        self.root = root
+        self.total = total
+    }
 
     static func read(root: String, period: DiskPeriod, store: SessionStore, cache: TreeCache,
                      opening: Set<String>, initial: Bool) throws -> DiskTree {
@@ -108,7 +127,7 @@ struct DiskTree {
             tree.warning = "旧快照未采集文件历史"
         } else if !diff.adjustment.paths.isEmpty {
             tree.warning = "部分目录未采集"
-        } else if current?.fullIndexPaths.contains(where: { PathUtil.isSameOrAncestor($0, of: root) }) != true {
+        } else if period.to != nil, current?.fullIndexPaths.contains(where: { PathUtil.isSameOrAncestor($0, of: root) }) != true {
             tree.warning = "仅比较已收录项"
         }
         func complete(_ coverage: SnapshotCoverage?, _ path: String) -> Bool {
@@ -177,6 +196,7 @@ struct DiskTree {
     }
 
     mutating func populate(_ paths: Set<String>, cache: TreeCache) throws {
+        revision = UUID()
         for path in paths.subtracting(loaded) {
             guard PathUtil.isSameOrAncestor(root, of: path) else { continue }
             loaded.insert(path)
@@ -205,9 +225,16 @@ struct DiskTree {
 }
 
 struct DiskRemainder: Identifiable, Equatable {
-    let id: String
+    let parent: String
     let depth: Int
     let count: Int
+    let zero: Bool
+    var id: String { (zero ? "zero:" : "more:") + parent }
+}
+
+struct DiskListing {
+    var rows: [DiskLine] = []
+    var rootRemainders: [DiskRemainder] = []
 }
 
 struct DiskLine: Identifiable, Equatable {
@@ -223,7 +250,7 @@ struct DiskLine: Identifiable, Equatable {
 
 extension DiskTree {
     func lines(expansion: DiskExpansion, only: Bool, query: String, filter: DiskFilter,
-               sort: DiskSortComparator, verdicts: [String: DiskConclusionKind]) -> [DiskLine] {
+               sort: DiskSortComparator, verdicts: [String: DiskConclusionKind]) -> DiskListing {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let searchPath = search.contains("/")
         let filtering = !search.isEmpty || only || filter.isActive
@@ -231,6 +258,7 @@ extension DiskTree {
         var ancestors = Set<String>()
         if filtering {
             for (parent, rows) in children {
+                if Task.isCancelled { return DiskListing() }
                 let base = parent == root ? total : indexed[parent]?.bytes ?? rows.reduce(0) { $0 + $1.bytes }
                 for row in rows {
                     guard !only || row.deltaSortKey != 0, filter.size.matches(row.bytes),
@@ -243,9 +271,9 @@ extension DiskTree {
                 }
             }
         }
-        var result: [DiskLine] = []
+        var result = DiskListing()
         func walk(_ path: String, base: Int64, trail: [Bool], automatic: Bool) {
-            guard let siblings = children[path] else { return }
+            guard !Task.isCancelled, let siblings = children[path] else { return }
             var up = 0.0, down = 0.0
             if only {
                 for row in siblings {
@@ -268,25 +296,35 @@ extension DiskTree {
                 let order = sort.compare($0, $1)
                 return order == .orderedSame ? $0.path < $1.path : order == .orderedAscending
             }
-            let showAll = (automatic && expansion.mode == .all) || expansion.revealed.contains(path)
-            var hidden = 0
-            for (i, row) in visible.enumerated() {
-                // 排序后的前 20 项与占父目录超过 1% 的并集。变化视图也按实际占用判断。
-                if !showAll && i >= 20 && (base <= 0 || row.bytes <= base / 100) {
-                    hidden += 1
-                    continue
+            let all = automatic && expansion.mode == .all
+            let showMore = all || expansion.revealed.contains(path)
+            let showZero = all || expansion.zeros.contains(path)
+            var hidden = 0, zeros = 0, rank = 0
+            let displayed = visible.filter { row in
+                if row.bytes == 0 {
+                    if !showZero { zeros += 1 }
+                    return showZero
                 }
-                let last = i == visible.count - 1 && hidden == 0
+                rank += 1
+                if showMore || (rank <= 20 && base > 0 && row.bytes > base / 100) { return true }
+                hidden += 1
+                return false
+            }
+            for (i, row) in displayed.enumerated() {
+                let last = i == displayed.count - 1 && hidden == 0 && zeros == 0
                 let known = children[row.path]?.isEmpty == false
                 let branch = filtering ? ancestors.contains(row.path) :
                     (known || (!loaded.contains(row.path) && !row.removed && row.expandable))
                 let inherited = automatic && !expansion.stopped.contains(row.path)
                 let open = branch && (expansion.opened.contains(row.path) || (inherited && known))
-                result.append(DiskLine(row: row, trail: trail, last: last, open: open, branch: branch))
+                result.rows.append(DiskLine(row: row, trail: trail, last: last, open: open, branch: branch))
                 if open { walk(row.path, base: row.bytes, trail: trail + [!last], automatic: inherited) }
             }
-            if hidden > 0 {
-                result[result.count - 1].remainders.append(DiskRemainder(id: path, depth: trail.count, count: hidden))
+            // 本层可能一项也没显示。子目录的提示挂在父行下，根目录单独显示。
+            for (zero, count) in [(false, hidden), (true, zeros)] where count > 0 {
+                let more = DiskRemainder(parent: path, depth: trail.count, count: count, zero: zero)
+                if result.rows.isEmpty { result.rootRemainders.append(more) }
+                else { result.rows[result.rows.count - 1].remainders.append(more) }
             }
         }
         walk(root, base: total, trail: [], automatic: expansion.mode != .manual)

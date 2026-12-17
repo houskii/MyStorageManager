@@ -30,6 +30,11 @@ let package = Package(
             linkerSettings: [.linkedFramework("AppKit"), .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(
+            name: "MyStorageManagerTests",
+            dependencies: ["MyStorageManager", "MSMCore"],
+            swiftSettings: swift5
+        ),
+        .testTarget(
             name: "MSMCoreTests",
             dependencies: ["MSMCore"],
             swiftSettings: swift5
