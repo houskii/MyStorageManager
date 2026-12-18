@@ -68,7 +68,7 @@ struct WorkspaceSidebar: View {
             entry(.history)
             group("我的空间")
             entry(.profiles, detail: model.config.developerProfiles.isEmpty ? "未配置" : "")
-            entry(.cleanup)
+            entry(.cleanup, count: model.manualCleanupQueue.count)
             entry(.watch, count: model.watched.count)
             group("工具")
             entry(.cli)

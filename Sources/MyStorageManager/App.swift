@@ -44,7 +44,11 @@ struct MyStorageManagerApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 鼠标侧键由当前窗口的 RootView 接管：true 为前进。
     static var sideButtonHandler: ((Bool) -> Void)?
+    /// 磁盘页激活时把 Ctrl+左键 当作多选切换（避免被 .contextMenu 劫持；真右键 .rightMouseDown 不受影响）。
+    static var isDiskPageActive = false
+    static var lastLeftClickHadControl = false
     private var sideButtonMonitor: Any?
+    private var controlClickMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run 启动时没有 bundle，需要手动设成常规 App 才会出现在 Dock 并拿到焦点。
@@ -67,6 +71,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   window.isMainWindow, window.attachedSheet == nil else { return event }
             Self.sideButtonHandler?(event.buttonNumber == 4)
             return nil
+        }
+        controlClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            let mods = event.modifierFlags.intersection([.control, .command, .option, .shift])
+            let isCtrlClick = mods.contains(.control) && !mods.contains(.command) && !mods.contains(.option)
+            guard Self.isDiskPageActive, isCtrlClick,
+                  let window = event.window, window === NSApp.keyWindow,
+                  window.isMainWindow, window.attachedSheet == nil else {
+                Self.lastLeftClickHadControl = false
+                return event
+            }
+            Self.lastLeftClickHadControl = true
+            let stripped = event.modifierFlags.subtracting(.control)
+            return NSEvent.mouseEvent(
+                with: event.type,
+                location: event.locationInWindow,
+                modifierFlags: stripped,
+                timestamp: event.timestamp,
+                windowNumber: event.windowNumber,
+                context: nil,
+                eventNumber: event.eventNumber,
+                clickCount: event.clickCount,
+                pressure: event.pressure
+            ) ?? event
         }
     }
 
@@ -101,6 +128,15 @@ struct RootView: View {
         }
         .tint(WorkspaceStyle.accent)
         .modifier(LockPrompt())
+        .sheet(isPresented: Binding(
+            get: { !model.editingPaths.isEmpty },
+            set: { if !$0 { model.dismissRuleEditor() } }
+        )) {
+            CustomRuleSheet(paths: model.editingPaths) { model.dismissRuleEditor() }
+        }
+        .onChange(of: onDisk, initial: true) { _, active in
+            AppDelegate.isDiskPageActive = active
+        }
         .onAppear {
             AppDelegate.sideButtonHandler = { forward in
                 if forward {
@@ -131,7 +167,7 @@ struct RootView: View {
         case .history: HistoryView()
         case .profiles: ProfilesView()
         case .cleanup: CleanupView(scope: model.cleanupScope ?? model.primaryRoot ?? "/").id(model.cleanupScope)
-        case .custom: CustomRulePage(paths: model.editingPaths)
+        case .custom: EmptyView()
         case .watch: WatchPage()
         case .cli: CLIPage()
         case .storage: StoragePage()

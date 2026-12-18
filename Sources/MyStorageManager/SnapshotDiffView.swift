@@ -72,48 +72,28 @@ struct DiskPeriod: Equatable {
         return to.volumeUsed - from.volumeUsed
     }
 
-    /// 整卷净变化低于 10 MB 或不足顶层总波动的 5% 时，视为涨跌几乎抵消，不展示净占比。
-    static let minReliableNetBytes: Int64 = 10_000_000
-    static let minReliableNetRatio = 0.05
-
-    static func netIsOffsetting(_ net: Int64?, grossChange: Int64? = nil) -> Bool {
-        guard let net else { return false }
-        if net == 0 { return true }
-        let magnitude = abs(Double(net))
-        if magnitude < Double(minReliableNetBytes) { return true }
-        if let grossChange, grossChange > 0, magnitude / Double(grossChange) < minReliableNetRatio {
-            return true
-        }
-        return false
+    static func addedShare(_ delta: Int64?, totalAdded: Int64) -> Double? {
+        guard let delta, delta > 0, totalAdded > 0 else { return nil }
+        return Double(delta) / Double(totalAdded)
     }
 
-    static func contribution(_ delta: Int64?, net: Int64?, grossChange: Int64? = nil) -> Double? {
-        guard let delta, delta != 0, let net, !netIsOffsetting(net, grossChange: grossChange) else { return nil }
-        return Double(delta) / abs(Double(net))
+    static func addedShareText(_ ratio: Double?) -> String {
+        guard let ratio, ratio > 0 else { return "—" }
+        let value = ratio * 100
+        if value > 100 { return ">100%" }
+        if value < 0.1 { return "<0.1%" }
+        return String(format: "%.1f%%", value)
     }
 
-    static func netShare(_ ratio: Double?) -> String {
-        guard let ratio, ratio != 0 else { return "—" }
-        let sign = ratio < 0 ? "−" : "+"
-        let value = abs(ratio) * 100
-        if value > 100 { return sign + ">100%" }
-        if value < 0.1 { return sign + "<0.1%" }
-        return sign + String(format: "%.1f%%", value)
-    }
-
-    static func netShareHelp(delta: Int64?, net: Int64?, grossChange: Int64? = nil) -> String {
-        guard let net else { return "缺少可比快照" }
-        if net == 0 { return "全盘净变化为零，无法计算净占比" }
-        if netIsOffsetting(net, grossChange: grossChange) {
-            return "全盘净变化 \(signed(net))，涨跌几乎抵消，暂不显示净占比"
-        }
+    static func addedShareHelp(delta: Int64?, totalAdded: Int64, hasPeriod: Bool) -> String {
+        guard hasPeriod else { return "缺少可比快照" }
         guard let delta, delta != 0 else { return "未变化" }
-        let ratio = Double(delta) / abs(Double(net))
-        let pct = abs(ratio) * 100
-        let sign = ratio < 0 ? "−" : "+"
-        let raw = pct < 0.1 ? sign + "<0.1%" : sign + String(format: "%.1f%%", pct)
+        guard delta > 0 else { return "该项为减少，不计入新增占比" }
+        guard totalAdded > 0 else { return "本次对比没有新增项" }
+        let pct = Double(delta) / Double(totalAdded) * 100
+        let raw = pct < 0.1 ? "<0.1%" : String(format: "%.1f%%", pct)
         let note = pct > 100 ? "（\(raw)，超过 100% 截断显示）" : "（\(raw)）"
-        return "\(signed(delta)) ÷ |全盘净变化 \(signed(net))|\(note)。符号与颜色跟随该项涨跌，父子目录不能相加。"
+        return "\(signed(delta)) ÷ 本次总新增 \(signed(totalAdded))\(note)。仅统计增长项，父子目录不能相加。"
     }
 
     static func percent(_ ratio: Double?) -> String {
@@ -146,12 +126,11 @@ struct DiskTree: Equatable {
         self.total = total
     }
 
-    /// 根目录直接子项的绝对变化总和，用于识别全盘涨跌几乎抵消的场景。
-    var rootGrossChange: Int64 {
+    /// 根目录直接子项中所有增长项的增量之和，作为「新增占比」的分母（父子不重复计入）。
+    var rootAddedBytes: Int64 {
         (children[root] ?? []).reduce(Int64(0)) { sum, row in
-            guard let d = row.delta else { return sum }
-            let mag = d == Int64.min ? Int64.max : abs(d)
-            let (next, overflow) = sum.addingReportingOverflow(mag)
+            guard let d = row.delta, d > 0 else { return sum }
+            let (next, overflow) = sum.addingReportingOverflow(d)
             return overflow ? Int64.max : next
         }
     }
@@ -378,5 +357,48 @@ extension DiskTree {
         }
         walk(root, base: total, trail: [], automatic: expansion.mode != .manual)
         return result
+    }
+}
+
+enum DiskSelectionLogic {
+    struct Modifiers: Equatable {
+        var toggle: Bool = false
+        var shift: Bool = false
+    }
+
+    struct Outcome: Equatable {
+        var selection: Set<String>
+        var anchor: String?
+    }
+
+    static func apply(
+        clicked: String,
+        in orderedIDs: [String],
+        current: Set<String>,
+        anchor: String?,
+        modifiers: Modifiers
+    ) -> Outcome {
+        if modifiers.shift {
+            let effectiveAnchor = anchor.flatMap { orderedIDs.contains($0) ? $0 : nil }
+                ?? orderedIDs.first { current.contains($0) }
+                ?? clicked
+            if let from = orderedIDs.firstIndex(of: effectiveAnchor),
+               let to = orderedIDs.firstIndex(of: clicked) {
+                let range = Set(orderedIDs[min(from, to)...max(from, to)])
+                let next = modifiers.toggle ? current.union(range) : range
+                return Outcome(selection: next, anchor: effectiveAnchor)
+            }
+            var next = modifiers.toggle ? current : Set<String>()
+            next.insert(clicked)
+            return Outcome(selection: next, anchor: clicked)
+        }
+        if modifiers.toggle {
+            var next = current
+            if !next.insert(clicked).inserted {
+                next.remove(clicked)
+            }
+            return Outcome(selection: next, anchor: clicked)
+        }
+        return Outcome(selection: [clicked], anchor: clicked)
     }
 }

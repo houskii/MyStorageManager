@@ -471,6 +471,8 @@ struct DiskView: View {
     @State private var loadedKey = ""
     @State private var problem: String?
     @State private var pendingPlan: CleanupPlan?
+    @State private var showCleanupQueue = false
+    @State private var selectionAnchor: String?
     @State private var scrollTarget: String?
 
     private var state: SnapshotDiffState { model.diffState }
@@ -539,15 +541,17 @@ struct DiskView: View {
         .sheet(item: Binding(get: { pendingPlan.map(PlanBox.init) }, set: { pendingPlan = $0?.plan })) { box in
             PlanConfirmSheet(plan: box.plan)
         }
+        .sheet(isPresented: $showCleanupQueue) {
+            ManualCleanupSheet { plan in
+                pendingPlan = plan
+            }
+        }
     }
 
     private func content(_ tree: DiskTree, width: CGFloat) -> some View {
         let panel: CGFloat = state.showInspector ? (width > 1080 ? 306 : 266) : 0
         let layout = DiskColumns(width: width - panel - 1, compare: state.comparing)
-        var sort = model.diskSortOrder.first ?? DiskSortComparator(.bytes, order: .reverse)
-        if sort.key == .contribution && (period.net ?? 0) < 0 {
-            sort.order = sort.order == .reverse ? .forward : .reverse
-        }
+        let sort = model.diskSortOrder.first ?? DiskSortComparator(.bytes, order: .reverse)
         let request = ListingRequest(revision: tree.revision, expansion: state.expansion,
                                      only: state.changesOnly, query: state.query,
                                      filter: model.diskFilter, sort: sort, verdictRevision: model.verdictRevision)
@@ -558,7 +562,8 @@ struct DiskView: View {
         let selection = model.diskSelection
         let selected = lines.compactMap { selection.contains($0.id) ? $0.row : nil }
         let currentPeriod = period
-        let grossChange = tree.rootGrossChange
+        let totalAdded = tree.rootAddedBytes
+        let hasPeriod = currentPeriod.from != nil
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ScrollView(.horizontal, showsIndicators: true) {
@@ -570,10 +575,10 @@ struct DiskView: View {
                                 LazyVStack(spacing: 0) {
                                     ForEach(lines) { line in
                                         VStack(spacing: 0) {
-                                            DiskRowContent(line: line, layout: layout, net: currentPeriod.net, grossChange: grossChange, only: state.changesOnly,
+                                            DiskRowContent(line: line, layout: layout, totalAdded: totalAdded, hasPeriod: hasPeriod, only: state.changesOnly,
                                                            git: model.gitMarks[line.id] ?? gitStatus(line.row), watched: watched.contains(line.id),
-                                                           locked: model.isLocked(line.id), selected: selection.contains(line.id)) { name in
-                                                activate(line, name: name)
+                                                           locked: model.isLocked(line.id), queued: model.isQueuedForCleanup(line.id), selected: selection.contains(line.id)) { name in
+                                                activate(line, name: name, in: lines)
                                             }.equatable()
                                             .contextMenu { menu(line.row, selected: selected) }
                                             ForEach(line.remainders) { more in
@@ -610,10 +615,14 @@ struct DiskView: View {
                 }.frame(maxWidth: .infinity)
                 if state.showInspector {
                     Divider()
-                    InspectorView(selectedRows: selected, period: currentPeriod, grossChange: grossChange, lines: lines,
+                    InspectorView(selectedRows: selected, period: currentPeriod, totalAdded: totalAdded, lines: lines,
                                   locate: { scrollTarget = $0 }, close: { state.showInspector = false })
                         .frame(width: panel)
                 }
+            }
+            if !model.manualCleanupQueue.isEmpty {
+                Divider()
+                manualQueueBar
             }
             Divider()
             footer(lines.count, tree: tree)
@@ -662,13 +671,11 @@ struct DiskView: View {
                 Menu {
                     Button("变化量 · 增长优先") { model.diskSortOrder = [.init(.delta, order: .reverse)] }
                     Button("变化量 · 减少优先") { model.diskSortOrder = [.init(.delta)] }
-                    Button("净占比 · 同向优先") { model.diskSortOrder = [.init(.contribution, order: .reverse)] }
-                    Button("净占比 · 反向优先") { model.diskSortOrder = [.init(.contribution)] }
                 } label: { Image(systemName: "arrow.up.arrow.down") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("变化排序方式")
                 Spacer(minLength: 0)
-                Text("净占比").frame(width: layout.compact ? 64 : 76, alignment: .leading)
-                    .help("该项变化占同期全盘净变化幅度的比例，符号与颜色跟随该项涨跌。超过 100% 截断显示，全盘涨跌几乎抵消时显示横线。")
+                Text("新增占比").frame(width: layout.compact ? 64 : 76, alignment: .leading)
+                    .help("该项增长占本次对比总新增的比例。仅统计增长项，减少项显示横线。")
             }.frame(width: layout.change).disabled(period.from == nil)
             column("建议", .verdict).frame(width: layout.verdict, alignment: .leading)
         }
@@ -688,6 +695,31 @@ struct DiskView: View {
                 if active { Image(systemName: down ? "arrow.down" : "arrow.up") }
             }
         }.buttonStyle(.plain)
+    }
+
+    private var manualQueueBar: some View {
+        HStack(spacing: 12) {
+            Label("待清理清单 · \(model.manualCleanupQueue.count) 项", systemImage: "tray.full.fill")
+                .fontWeight(.semibold)
+                .foregroundStyle(.orange)
+            Text("预计 \(Format.bytes(model.manualCleanupTotalBytes))")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("查看清单") { showCleanupQueue = true }
+            Button("清空") { model.clearCleanupQueue() }
+            Button("一键清理…") {
+                let plan = model.manualCleanupPlan()
+                if !plan.items.isEmpty { pendingPlan = plan }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.isScanning || model.lockBusy)
+        }
+        .controlSize(.small)
+        .font(.callout)
+        .padding(.horizontal, 18)
+        .frame(height: 44)
+        .background(Color.orange.opacity(0.08))
     }
 
     private func footer(_ count: Int, tree: DiskTree) -> some View {
@@ -749,12 +781,25 @@ struct DiskView: View {
         state.changesOnly = false
     }
 
-    private func activate(_ line: DiskLine, name: Bool) {
-        if NSEvent.modifierFlags.contains(.command) {
-            if !model.diskSelection.insert(line.id).inserted { model.diskSelection.remove(line.id) }
+    private func activate(_ line: DiskLine, name: Bool, in lines: [DiskLine]) {
+        let flags = NSEvent.modifierFlags
+        let toggle = flags.contains(.command) || flags.contains(.control) || AppDelegate.lastLeftClickHadControl
+        let shift = flags.contains(.shift)
+        AppDelegate.lastLeftClickHadControl = false
+        if toggle || shift {
+            let outcome = DiskSelectionLogic.apply(
+                clicked: line.id,
+                in: lines.map(\.id),
+                current: model.diskSelection,
+                anchor: selectionAnchor,
+                modifiers: .init(toggle: toggle, shift: shift)
+            )
+            model.diskSelection = outcome.selection
+            selectionAnchor = outcome.anchor
             return
         }
         model.diskSelection = [line.id]
+        selectionAnchor = line.id
         if name && line.branch {
             state.expansion.toggle(line)
             if !line.open && !period.historical { model.loadGitStatuses(for: line.id) }
@@ -776,11 +821,24 @@ struct DiskView: View {
             if let repo = model.repository(containing: row.path) {
                 Button("在 Git 页查看") { model.focusGit(worktree: repo.worktree.path) }
             }
-            if rows.allSatisfy({ !$0.isSkipped && !model.isLocked($0.path) && $0.name != ".git" && model.aiResults[$0.path]?.reply.verdict != .forbid }) {
-                if rows.count == 1 && row.isDirectory {
-                    Button(model.isCustom(row.path) ? "移出自定义清理项" : "加入自定义清理项") { model.toggleCustom(row.path) }
+            let eligible = rows.filter { model.canQueueForCleanup($0) }
+            if !eligible.isEmpty {
+                Divider()
+                let allQueued = eligible.allSatisfy { model.isQueuedForCleanup($0.path) }
+                Button(allQueued ? "移出待清理清单" : (eligible.count > 1 ? "加入待清理清单（\(eligible.count) 项）" : "加入待清理清单")) {
+                    if allQueued { model.removeFromCleanupQueue(eligible.map(\.path)) }
+                    else { model.addToCleanupQueue(eligible) }
                 }
-                Button("手动清理 \(rows.count) 项…") { pendingPlan = model.diskPlan(rows) }
+                if eligible.count == rows.count {
+                    if rows.allSatisfy(\.isDirectory) {
+                        let allCustom = rows.allSatisfy { model.isCustom($0.path) }
+                        Button(allCustom ? "移出自定义清理项" : "设为自定义清理项…") {
+                            if allCustom { rows.forEach { model.toggleCustom($0.path) } }
+                            else { model.editRules(rows.map(\.path)) }
+                        }
+                    }
+                    Button("立即清理 \(rows.count) 项…") { pendingPlan = model.diskPlan(rows) }
+                }
             }
         }
     }

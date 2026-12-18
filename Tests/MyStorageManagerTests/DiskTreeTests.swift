@@ -79,34 +79,73 @@ struct DiskTreeTests {
         #expect(list(tree, state, size: 2).rows.count == 2)
     }
 
-    @Test func netShareFollowsItemSignClampsOver100AndHidesOffsettingNet() {
-        let negativeNet: Int64 = -1_375_000_000
-        let gross: Int64 = 21_400_000_000 // |net| / gross ≈ 6.4% >= 5%
-        // 全盘净减少时，增长项应为正号，超过 100% 时截断。
-        let largeGrow = DiskPeriod.contribution(10_000_000_000, net: negativeNet, grossChange: gross)
-        #expect((largeGrow ?? 0) > 7)
-        #expect(DiskPeriod.netShare(largeGrow) == "+>100%")
-        let smallGrow = DiskPeriod.contribution(612_000_000, net: negativeNet, grossChange: gross)
-        #expect(DiskPeriod.netShare(smallGrow) == "+44.5%")
-        let tinyGrow = DiskPeriod.contribution(500_000, net: negativeNet, grossChange: gross)
-        #expect(DiskPeriod.netShare(tinyGrow) == "+<0.1%")
-        // 减少项始终为负号，超过 100% 截断为 −>100%。
-        let largeDrop = DiskPeriod.contribution(-11_400_000_000, net: negativeNet, grossChange: gross)
-        #expect((largeDrop ?? 0) < -8)
-        #expect(DiskPeriod.netShare(largeDrop) == "−>100%")
-        let modestDrop = DiskPeriod.contribution(-2_000_000_000, net: 10_000_000_000, grossChange: 14_000_000_000)
-        #expect(DiskPeriod.netShare(modestDrop) == "−20.0%")
-        // 净变化低于 10 MB 或不足总波动 5% 时视为几乎抵消，隐藏净占比。
-        #expect(DiskPeriod.contribution(500_000_000, net: 5_000_000, grossChange: 10_000_000) == nil)
-        #expect(DiskPeriod.netShare(DiskPeriod.contribution(10_000_000_000, net: -200_000_000, grossChange: 20_000_000_000)) == "—")
-        #expect(DiskPeriod.netShare(DiskPeriod.contribution(1_000_000_000, net: 0)) == "—")
-
+    @Test func addedShareCountsOnlyPositiveAdditions() {
         var tree = DiskTree(root: "/demo", total: 100)
-        var up = row("up", 60)
-        up.delta = 10_000_000_000
-        var down = row("down", 40)
-        down.delta = -11_400_000_000
-        tree.children[tree.root] = [up, down]
-        #expect(tree.rootGrossChange == 21_400_000_000)
+        var upBig = row("upBig", 60); upBig.delta = 10_000_000_000
+        var upSmall = row("upSmall", 20); upSmall.delta = 2_500_000_000
+        var down = row("down", 20); down.delta = -15_000_000_000
+        tree.children[tree.root] = [upBig, upSmall, down]
+        // 只汇总增长项：10 GB + 2.5 GB = 12.5 GB，减少项不计入分母也不算新增占比。
+        #expect(tree.rootAddedBytes == 12_500_000_000)
+        #expect(DiskPeriod.addedShareText(DiskPeriod.addedShare(upBig.delta, totalAdded: tree.rootAddedBytes)) == "80.0%")
+        #expect(DiskPeriod.addedShareText(DiskPeriod.addedShare(upSmall.delta, totalAdded: tree.rootAddedBytes)) == "20.0%")
+        #expect(DiskPeriod.addedShare(down.delta, totalAdded: tree.rootAddedBytes) == nil)
+        #expect(DiskPeriod.addedShareText(DiskPeriod.addedShare(down.delta, totalAdded: tree.rootAddedBytes)) == "—")
+        #expect(DiskPeriod.addedShareText(DiskPeriod.addedShare(5_000_000, totalAdded: tree.rootAddedBytes)) == "<0.1%")
+        #expect(DiskPeriod.addedShareText(DiskPeriod.addedShare(15_000_000_000, totalAdded: tree.rootAddedBytes)) == ">100%")
+        #expect(DiskPeriod.addedShareText(DiskPeriod.addedShare(1_000_000, totalAdded: 0)) == "—")
+    }
+
+    @Test func multiSelectSupportsToggleAndShiftRange() {
+        let ids = ["/a", "/b", "/c", "/d", "/e"]
+        // 单击选中 /b 并设为锚点
+        let s1 = DiskSelectionLogic.apply(clicked: "/b", in: ids, current: [], anchor: nil, modifiers: .init())
+        #expect(s1 == .init(selection: ["/b"], anchor: "/b"))
+        // Shift+点击 /d 连续选中 /b.../d，锚点保持 /b
+        let s2 = DiskSelectionLogic.apply(clicked: "/d", in: ids, current: s1.selection, anchor: s1.anchor, modifiers: .init(shift: true))
+        #expect(s2 == .init(selection: ["/b", "/c", "/d"], anchor: "/b"))
+        // Ctrl/Cmd+点击 /c 取消选中 /c，锚点更新为 /c
+        let s3 = DiskSelectionLogic.apply(clicked: "/c", in: ids, current: s2.selection, anchor: s2.anchor, modifiers: .init(toggle: true))
+        #expect(s3 == .init(selection: ["/b", "/d"], anchor: "/c"))
+        // Ctrl/Cmd+点击 /a 追加选中 /a
+        let s4 = DiskSelectionLogic.apply(clicked: "/a", in: ids, current: s3.selection, anchor: s3.anchor, modifiers: .init(toggle: true))
+        #expect(s4 == .init(selection: ["/a", "/b", "/d"], anchor: "/a"))
+        // Shift+Ctrl/Cmd+点击 /e：保留已有选择并追加 /a.../e 并集
+        let s5 = DiskSelectionLogic.apply(clicked: "/e", in: ids, current: ["/d"], anchor: "/c", modifiers: .init(toggle: true, shift: true))
+        #expect(s5 == .init(selection: ["/c", "/d", "/e"], anchor: "/c"))
+    }
+
+    @Test @MainActor func manualCleanupQueueDeduplicatesAncestorsAndBuildsPlan() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("msm-queue-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let model = AppModel(paths: AppPaths(root: dir.path))
+        let child = DiskRow(path: "/tmp/a/b", name: "b", bytes: 200, files: 1, dirs: 0, newest: 0, isDirectory: false, flags: [])
+        let parent = DiskRow(path: "/tmp/a", name: "a", bytes: 500, files: 3, dirs: 1, newest: 0, isDirectory: true, flags: [])
+        let sibling = DiskRow(path: "/tmp/c", name: "c", bytes: 300, files: 2, dirs: 1, newest: 0, isDirectory: true, flags: [])
+
+        model.addToCleanupQueue([child, sibling])
+        #expect(model.manualCleanupQueue.map(\.path) == ["/tmp/a/b", "/tmp/c"])
+        #expect(model.manualCleanupTotalBytes == 500)
+
+        // 加入父目录 /tmp/a 自动覆盖其子项 /tmp/a/b
+        model.addToCleanupQueue([parent])
+        #expect(model.manualCleanupQueue.map(\.path) == ["/tmp/c", "/tmp/a"])
+        #expect(model.isQueuedForCleanup("/tmp/a/b"))
+        #expect(model.manualCleanupTotalBytes == 800)
+
+        // 再加入已被覆盖的子项不重复添加
+        model.addToCleanupQueue([child])
+        #expect(model.manualCleanupQueue.count == 2)
+
+        let plan = model.manualCleanupPlan()
+        #expect(plan.items.count == 2)
+        #expect(plan.estimatedBytes == 800)
+
+        model.removeFromCleanupQueue(["/tmp/c"])
+        #expect(model.manualCleanupQueue.map(\.path) == ["/tmp/a"])
+        model.clearCleanupQueue()
+        #expect(model.manualCleanupQueue.isEmpty)
     }
 }

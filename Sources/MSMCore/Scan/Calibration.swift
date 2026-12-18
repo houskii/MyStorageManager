@@ -110,7 +110,7 @@ extension ScanService {
         try db.run("UPDATE scan_root SET full_scan_at = scan_at WHERE path = ?", [root.path])
         try db.run("DELETE FROM scan_pending WHERE root = ?", [root.path])
         result.mode = .full
-        result.reason = "事件缺口已分批全量校准，补查期间事件 \\(result.eventCount ?? 0) 条"
+        result.reason = "事件缺口已分批全量校准，补查期间事件 \(result.eventCount ?? 0) 条"
         result.directoriesRead += stage.read
         return result
     }

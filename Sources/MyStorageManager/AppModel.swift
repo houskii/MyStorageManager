@@ -70,6 +70,14 @@ enum BaselineChoice: String, CaseIterable, Identifiable {
     var title: String { days.map { "近 \($0) 天" } ?? "较上次" }
 }
 
+struct ManualCleanupItem: Identifiable, Hashable {
+    let path: String
+    let name: String
+    let bytes: Int64
+    let isDirectory: Bool
+    var id: String { path }
+}
+
 /// App 的全部状态。重活都在后台线程，结果回到主线程。
 @MainActor
 @Observable
@@ -89,6 +97,8 @@ final class AppModel {
     /// 非空时弹出清理面板，只列这个目录下的可清理项。
     var cleanupScope: String?
     var editingPaths = [String]()
+    var manualCleanupQueue: [ManualCleanupItem] = []
+    private(set) var manualCleanupPaths = Set<String>()
     var pendingLock: String?
     var lockBusy = false
     private var history = BackForwardHistory<NavEntry>()
@@ -733,8 +743,76 @@ final class AppModel {
     }
 
     func editRules(_ paths: [String]) {
-        editingPaths = paths.map(PathUtil.normalize)
-        navigate(page: .custom)
+        let normalized = paths.map(PathUtil.normalize)
+        guard !normalized.isEmpty else { return }
+        editingPaths = normalized
+    }
+
+    func dismissRuleEditor() {
+        editingPaths = []
+    }
+
+    func canQueueForCleanup(_ row: DiskRow) -> Bool {
+        !row.removed && !row.isSkipped && !isLocked(row.path) && row.name != ".git" && aiResults[row.path]?.reply.verdict != .forbid
+    }
+
+    func isQueuedForCleanup(_ path: String) -> Bool {
+        if manualCleanupPaths.contains(path) { return true }
+        return manualCleanupPaths.contains { PathUtil.isAncestor($0, of: path) }
+    }
+
+    var manualCleanupTotalBytes: Int64 {
+        manualCleanupQueue.reduce(Int64(0)) { $0 + $1.bytes }
+    }
+
+    func addToCleanupQueue(_ rows: [DiskRow]) {
+        let eligible = rows.filter { canQueueForCleanup($0) }
+        guard !eligible.isEmpty else {
+            toast = "所选项目受保护或不可清理"
+            return
+        }
+        var items = manualCleanupQueue
+        var added = 0
+        for row in eligible {
+            let path = PathUtil.normalize(row.path)
+            if items.contains(where: { $0.path == path || PathUtil.isAncestor($0.path, of: path) }) {
+                continue
+            }
+            items.removeAll { PathUtil.isAncestor(path, of: $0.path) }
+            items.append(ManualCleanupItem(path: path, name: row.name, bytes: row.bytes, isDirectory: row.isDirectory))
+            added += 1
+        }
+        manualCleanupQueue = items
+        manualCleanupPaths = Set(items.map(\.path))
+        if added > 0 {
+            toast = "已加入待清理（共 \(items.count) 项）"
+        } else {
+            toast = "所选项目已在待清理清单中"
+        }
+    }
+
+    func removeFromCleanupQueue(_ paths: [String]) {
+        let targets = paths.map(PathUtil.normalize)
+        manualCleanupQueue.removeAll { item in
+            targets.contains { $0 == item.path || PathUtil.isAncestor($0, of: item.path) }
+        }
+        manualCleanupPaths = Set(manualCleanupQueue.map(\.path))
+    }
+
+    func clearCleanupQueue() {
+        manualCleanupQueue = []
+        manualCleanupPaths = []
+    }
+
+    func manualCleanupPlan() -> CleanupPlan {
+        let top = manualCleanupQueue.filter { item in
+            !manualCleanupQueue.contains { PathUtil.isAncestor($0.path, of: item.path) }
+        }
+        return CleanupPlan(title: "待清理清单（\(top.count) 项）", items: top.map { item in
+            PlanItem(id: "path:" + item.path, title: item.name, ruleID: customRule(for: item.path)?.id,
+                     action: .removePath(item.path), estimatedBytes: item.bytes, risk: .review,
+                     reason: "手动加入待清理清单", alwaysDelete: false)
+        })
     }
 
     func addCustomRule(path: String) { editRules([path]) }
@@ -831,6 +909,7 @@ final class AppModel {
             toast = "扫描完成后再清理"
             return
         }
+        removeFromCleanupQueue(plan.items.map { $0.action.primaryPath })
         if isCleaning {
             cleanupQueue.append((plan, mode))
             toast = "已加入清理队列，前面还有 \(cleanupQueue.count) 个任务"

@@ -6,7 +6,7 @@ struct InspectorView: View {
     @Environment(AppModel.self) private var model
     var selectedRows: [DiskRow]
     var period: DiskPeriod
-    var grossChange: Int64?
+    var totalAdded: Int64
     var lines: [DiskLine]
     var locate: (String) -> Void
     var close: () -> Void
@@ -131,15 +131,24 @@ struct InspectorView: View {
 
             Button("复制路径") { model.copy(rows.map(\.path).joined(separator: "\n")) }
             if !period.historical && !selectedRows.contains(where: \.removed) {
+                let eligible = rows.filter { model.canQueueForCleanup($0) }
+                if !eligible.isEmpty {
+                    let allQueued = eligible.allSatisfy { model.isQueuedForCleanup($0.path) }
+                    Button(allQueued ? "移出待清理清单" : "加入待清理清单（\(eligible.count) 项）") {
+                        if allQueued { model.removeFromCleanupQueue(eligible.map(\.path)) }
+                        else { model.addToCleanupQueue(eligible) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
                 Button("AI 分析 \(rows.count) 项") { rows.forEach { model.analyze(path: $0.path) } }
-                if rows.allSatisfy({ !$0.isSkipped && !model.isLocked($0.path) && $0.name != ".git" && model.aiResults[$0.path]?.reply.verdict != .forbid }) {
+                if eligible.count == rows.count {
                     if rows.allSatisfy(\.isDirectory) {
-                        Button(allCustom ? "移出自定义清理项" : "加入自定义清理项") {
+                        Button(allCustom ? "移出自定义清理项" : "设为自定义清理项…") {
                             if allCustom { rows.forEach { model.toggleCustom($0.path) } }
                             else { model.editRules(rows.filter { !model.isCustom($0.path) }.map(\.path)) }
                         }
                     }
-                    Button("手动清理这 \(rows.count) 项…") { pendingPlan = model.diskPlan(rows) }
+                    Button("立即清理这 \(rows.count) 项…") { pendingPlan = model.diskPlan(rows) }
                 }
             }
         }
@@ -176,10 +185,10 @@ struct InspectorView: View {
         }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).padding(.vertical, 5)
         Divider()
         HStack {
-            Text("全盘净变化 " + (period.net.map(DiskPeriod.signed) ?? "—"))
+            Text(period.from == nil ? "本次新增 —" : "本次新增 " + (totalAdded > 0 ? DiskPeriod.signed(totalAdded) : "0 B"))
             Spacer()
-            Text("净占比 " + DiskPeriod.netShare(DiskPeriod.contribution(row.delta, net: period.net, grossChange: grossChange)))
-                .help(DiskPeriod.netShareHelp(delta: row.delta, net: period.net, grossChange: grossChange))
+            Text("新增占比 " + DiskPeriod.addedShareText(DiskPeriod.addedShare(row.delta, totalAdded: totalAdded)))
+                .help(DiskPeriod.addedShareHelp(delta: row.delta, totalAdded: totalAdded, hasPeriod: period.from != nil))
         }.font(.system(size: 11)).foregroundStyle(.secondary)
         if row.hiddenSkipped > 0 { Text("变化已扣除跳过的 \(Format.bytes(row.hiddenSkipped))").font(.caption) }
         if row.removed {
@@ -317,10 +326,19 @@ struct InspectorView: View {
                     Text("没有规则命中，也还没做 AI 分析")
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
-                    HStack(spacing: 6) {
-                        Button("AI 分析") { model.analyze(path: path) }
-                            .buttonStyle(.borderedProminent)
-                        secondaryAction(row: row, ai: nil, repo: repo, isRepoRoot: isRepoRoot, isGitData: isGitData, folder: nil, inside: [])
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Button("AI 分析") { model.analyze(path: path) }
+                                .buttonStyle(.borderedProminent)
+                            if model.canQueueForCleanup(row) {
+                                let queued = model.isQueuedForCleanup(path)
+                                Button(queued ? "移出待清理" : "加入待清理") {
+                                    if queued { model.removeFromCleanupQueue([path]) }
+                                    else { model.addToCleanupQueue([row]) }
+                                }
+                            }
+                        }
+                        secondaryAction(row: row, ai: nil, repo: repo, isRepoRoot: isRepoRoot, isGitData: isGitData, folder: nil, inside: [], showQueueButton: false)
                     }
                 }
             }
@@ -382,25 +400,40 @@ struct InspectorView: View {
     @ViewBuilder
     private func secondaryAction(
         row: DiskRow, ai: AIAnalysisResult?, repo: AppModel.RepositoryContext?, isRepoRoot: Bool,
-        isGitData: Bool, folder: CleanupFolder?, inside: [CleanupFolder]
+        isGitData: Bool, folder: CleanupFolder?, inside: [CleanupFolder], showQueueButton: Bool = true
     ) -> some View {
         let path = row.path
-        let canCustom = row.isDirectory && !model.isLocked(path) && !isRepoRoot && !isGitData && ai?.reply.verdict != .forbid
-        if canCustom {
-            HStack(spacing: 6) {
-                if model.isCustom(path) { Button("编辑规则") { model.editRules([path]) }.controlSize(.small) }
-                Button(model.isCustom(path) ? "移出自定义清理项" : "加入自定义清理项") {
-                    model.toggleCustom(path)
-                }
-                .controlSize(.small)
-                if folder == nil, inside.isEmpty, ai?.reply.verdict != .delete {
-                    Button("整个删除…") {
-                        pendingPlan = CleanupPlan(title: "整个删除", items: [PlanItem(
-                            id: "path:" + path, title: row.name, ruleID: nil, action: .removePath(path),
-                            estimatedBytes: row.bytes, risk: .review, reason: "手动选择一个文件夹整个删除", alwaysDelete: false
-                        )])
+        let canQueue = model.canQueueForCleanup(row) && !isRepoRoot && !isGitData
+        let canCustom = row.isDirectory && canQueue
+        if canQueue {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    if showQueueButton {
+                        let queued = model.isQueuedForCleanup(path)
+                        Button(queued ? "移出待清理" : "加入待清理") {
+                            if queued { model.removeFromCleanupQueue([path]) }
+                            else { model.addToCleanupQueue([row]) }
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
+                    if folder == nil, inside.isEmpty, ai?.reply.verdict != .delete {
+                        Button(row.isDirectory ? "整个删除…" : "立即删除…") {
+                            pendingPlan = CleanupPlan(title: row.isDirectory ? "整个删除" : "删除文件", items: [PlanItem(
+                                id: "path:" + path, title: row.name, ruleID: nil, action: .removePath(path),
+                                estimatedBytes: row.bytes, risk: .review, reason: "手动选择删除", alwaysDelete: false
+                            )])
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                if canCustom {
+                    HStack(spacing: 6) {
+                        if model.isCustom(path) { Button("编辑规则") { model.editRules([path]) }.controlSize(.small) }
+                        Button(model.isCustom(path) ? "移出自定义清理项" : "自定义清理项…") {
+                            model.toggleCustom(path)
+                        }
+                        .controlSize(.small)
+                    }
                 }
             }
         }

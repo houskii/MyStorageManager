@@ -48,40 +48,44 @@ struct DiskDelta: View {
 
 private struct DiskRing: View {
     let delta: Int64
-    let net: Int64?
-    let grossChange: Int64?
+    let totalAdded: Int64
+    let hasPeriod: Bool
     var body: some View {
-        let fraction = DiskPeriod.contribution(delta, net: net, grossChange: grossChange)
+        let fraction = DiskPeriod.addedShare(delta, totalAdded: totalAdded)
         HStack(spacing: 4) {
-            ZStack {
-                Circle().stroke(.secondary.opacity(0.18), lineWidth: 1.8)
-                Circle().trim(from: 0, to: min(1, abs(fraction ?? 0)))
-                    .stroke(DiskStyle.ink(delta), lineWidth: 1.8)
-                    .rotationEffect(.degrees(-90))
-            }.frame(width: 11, height: 11)
-            Text(DiskPeriod.netShare(fraction)).foregroundStyle(.secondary)
+            if let fraction {
+                ZStack {
+                    Circle().stroke(.secondary.opacity(0.18), lineWidth: 1.8)
+                    Circle().trim(from: 0, to: min(1, fraction))
+                        .stroke(DiskStyle.ink(delta), lineWidth: 1.8)
+                        .rotationEffect(.degrees(-90))
+                }.frame(width: 11, height: 11)
+            }
+            Text(DiskPeriod.addedShareText(fraction)).foregroundStyle(.secondary)
                 .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.65)
         }
-        .help(DiskPeriod.netShareHelp(delta: delta, net: net, grossChange: grossChange))
+        .help(DiskPeriod.addedShareHelp(delta: delta, totalAdded: totalAdded, hasPeriod: hasPeriod))
     }
 }
 
 struct DiskRowContent: View, Equatable {
     let line: DiskLine
     let layout: DiskColumns
-    let net: Int64?
-    let grossChange: Int64?
+    let totalAdded: Int64
+    let hasPeriod: Bool
     let only: Bool
     let git: String?
     let watched: Bool
     let locked: Bool
+    let queued: Bool
     let selected: Bool
     @State private var hovering = false
     var activate: (Bool) -> Void
 
     static func == (a: Self, b: Self) -> Bool {
-        a.line == b.line && a.layout == b.layout && a.net == b.net && a.grossChange == b.grossChange &&
-        a.only == b.only && a.git == b.git && a.watched == b.watched && a.locked == b.locked && a.selected == b.selected
+        a.line == b.line && a.layout == b.layout && a.totalAdded == b.totalAdded && a.hasPeriod == b.hasPeriod &&
+        a.only == b.only && a.git == b.git && a.watched == b.watched && a.locked == b.locked &&
+        a.queued == b.queued && a.selected == b.selected
     }
 
     private var row: DiskRow { line.row }
@@ -106,7 +110,7 @@ struct DiskRowContent: View, Equatable {
                 HStack(spacing: 4) {
                     DiskDelta(row: row).frame(maxWidth: .infinity, alignment: .leading)
                     if let d = row.delta, d != 0 {
-                        DiskRing(delta: d, net: net, grossChange: grossChange)
+                        DiskRing(delta: d, totalAdded: totalAdded, hasPeriod: hasPeriod)
                             .frame(width: layout.compact ? 60 : 72, alignment: .leading)
                     }
                 }.padding(.trailing, 6).frame(width: layout.change)
@@ -161,6 +165,13 @@ struct DiskRowContent: View, Equatable {
                     .font(.system(size: 10, weight: .medium)).lineLimit(1)
                     .foregroundStyle(.indigo).padding(3).background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
                     .help(git)
+            }
+            if queued {
+                Label("待清理", systemImage: "tray.full")
+                    .font(.system(size: 10, weight: .semibold)).lineLimit(1)
+                    .foregroundStyle(.orange).padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                    .help("已加入待清理清单")
             }
             if watched { Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange) }
             Spacer(minLength: 2)

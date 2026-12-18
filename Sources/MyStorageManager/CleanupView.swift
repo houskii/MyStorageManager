@@ -8,6 +8,7 @@ struct CleanupView: View {
 
     @State private var selection = CleanupSelection()
     @State private var confirmPlan: CleanupPlan?
+    @State private var manualSheetPlan: CleanupPlan?
     @State private var pendingMode: DeletionMode?
     @State private var aiTask: Task<Void,Never>?
     @State private var aiToken = UUID()
@@ -34,6 +35,9 @@ struct CleanupView: View {
         .onChange(of: model.evaluatedAt) { reset() }
         .onChange(of: model.config) { reset() }
         .onChange(of: busy) { if busy { reset() } }
+        .sheet(item: Binding(get: { manualSheetPlan.map(PlanBox.init) }, set: { manualSheetPlan = $0?.plan })) { box in
+            PlanConfirmSheet(plan: box.plan)
+        }
     }
 
     private func reset() {
@@ -120,6 +124,41 @@ struct CleanupView: View {
                     }
                     .padding(18)
                     .background(WorkspaceStyle.accent.opacity(0.075), in: RoundedRectangle(cornerRadius: 11))
+
+                    if !model.manualCleanupQueue.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label("手动待清理 · \(model.manualCleanupQueue.count) 项", systemImage: "tray.full.fill")
+                                    .font(.headline).foregroundStyle(.orange)
+                                Text(Format.bytes(model.manualCleanupTotalBytes))
+                                    .font(.headline).monospacedDigit().foregroundStyle(.secondary)
+                                Spacer()
+                                Button("清空") { model.clearCleanupQueue() }.controlSize(.small)
+                                Button("一键清理这 \(model.manualCleanupQueue.count) 项…") {
+                                    let plan = model.manualCleanupPlan()
+                                    if !plan.items.isEmpty { manualSheetPlan = plan }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(busy)
+                            }
+                            ForEach(model.manualCleanupQueue) { item in
+                                HStack(spacing: 10) {
+                                    Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
+                                        .foregroundStyle(DiskStyle.tone(item.name))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(PathUtil.display(item.path)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(Format.bytes(item.bytes)).monospacedDigit().foregroundStyle(.secondary)
+                                    Button("移出") { model.removeFromCleanupQueue([item.path]) }.controlSize(.small)
+                                }
+                                Divider()
+                            }
+                        }
+                        .padding(14)
+                        .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                    }
 
                     if busy {
                         HStack {

@@ -53,11 +53,13 @@ struct DiskHeader: View {
                     Label(model.isScanning ? "扫描中" : "智能扫描", systemImage: "viewfinder")
                 }.disabled(model.isScanning || model.isCleaning || model.deletingSnapshots)
                 Button {
-                    if model.config.enabledRuleCount == 0 { model.navigate(page: .profiles) }
+                    if model.config.enabledRuleCount == 0 && model.manualCleanupQueue.isEmpty { model.navigate(page: .profiles) }
                     else { model.openCleanup(scope: tree?.root) }
                 } label: {
-                    if model.config.enabledRuleCount == 0 {
+                    if model.config.enabledRuleCount == 0 && model.manualCleanupQueue.isEmpty {
                         Label("选择开发类型", systemImage: "slider.horizontal.3")
+                    } else if !model.manualCleanupQueue.isEmpty {
+                        Label("待清理（\(model.manualCleanupQueue.count)）", systemImage: "paintbrush")
                     } else {
                         Label("清理候选", systemImage: "paintbrush")
                     }
