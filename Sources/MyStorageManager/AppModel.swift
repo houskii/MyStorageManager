@@ -127,6 +127,7 @@ final class AppModel {
     private(set) var customFolders: [CleanupFolder] = []
     private var customRulePaths = Set<String>()
     private var customRulesByPath: [String: CleanupRule] = [:]
+    private(set) var normalizedProtectedPaths: [String] = []
 
     // 不让 SwiftUI 的每个行闭包都捕获并比较一整份重新构建的 Git 路径字典。
     private(set) var gitMarks: [String: String] = [:]
@@ -166,6 +167,8 @@ final class AppModel {
     /// 仓库内子项状态按目录缓存；一个目录只调用一次 git status。
     private(set) var gitEntryStatuses: [String: [String: GitEntryStatus]] = [:]
     private var gitStatusRequested = Set<String>()
+    @ObservationIgnored private var pendingGitStatuses: [String: [String: GitEntryStatus]] = [:]
+    @ObservationIgnored private var gitFlushTask: Task<Void, Never>?
     private(set) var ignoreSources: [String: String] = [:]
     private var ignoreSourceRequested = Set<String>()
 
@@ -235,6 +238,7 @@ final class AppModel {
     }
 
     var reader: TreeCache? { readerStore.map(TreeCache.init(store:)) ?? engine?.cache }
+    var readerSessions: SessionStore? { readerStore.map(SessionStore.init(store:)) ?? engine?.sessions }
     var readerCleanups: CleanupStore? { readerStore.map(CleanupStore.init(store:)) ?? engine?.cleanups }
     @ObservationIgnored private var preferenceRefresh: Task<Void, Never>?
     private var configRevision = 0 { didSet { verdictRevision += 1 } }
@@ -378,7 +382,18 @@ final class AppModel {
         gitStatusRequested.insert(path)
         Task.detached {
             let statuses = engine.git.entryStatuses(in: path, repoRoot: repo.worktree.path)
-            await MainActor.run { self.gitEntryStatuses[path] = statuses }
+            await MainActor.run {
+                self.pendingGitStatuses[path] = statuses
+                guard self.gitFlushTask == nil else { return }
+                self.gitFlushTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    self.gitFlushTask = nil
+                    guard !self.pendingGitStatuses.isEmpty else { return }
+                    let batch = self.pendingGitStatuses
+                    self.pendingGitStatuses.removeAll(keepingCapacity: true)
+                    self.gitEntryStatuses.merge(batch) { _, new in new }
+                }
+            }
         }
     }
 
@@ -415,9 +430,10 @@ final class AppModel {
         guard let engine else { return }
         volume = VolumeInfo.of(PathUtil.home)
         hasFullDiskAccess = Permissions.hasFullDiskAccess
-        roots = (try? engine.cache.roots()) ?? []
-        sessions = (try? engine.sessions.sessions(limit: -1)) ?? []
-        runs = (try? engine.cleanups.runs(limit: 200)) ?? []
+        // 使用独立只读连接读取，避免后台扫描持有主写库锁时卡死主线程。
+        roots = (try? reader?.roots()) ?? []
+        sessions = (try? readerSessions?.sessions(limit: -1)) ?? []
+        runs = (try? readerCleanups?.runs(limit: 200)) ?? []
         aiResults = Dictionary(engine.ai.store.all().map { ($0.path, $0) }, uniquingKeysWith: { a, b in
             a.analyzedAt >= b.analyzedAt ? a : b
         })
@@ -435,8 +451,10 @@ final class AppModel {
             customFolders = []
             customRulePaths = []
             customRulesByPath = [:]
+            normalizedProtectedPaths = []
             return
         }
+        normalizedProtectedPaths = engine.config.protectedPaths.map { PathUtil.normalize($0).lowercased() }
         ruleFolders = engine.rules.folders(from: evaluations.filter { !$0.rule.isCustom })
         customFolders = engine.rules.folders(from: evaluations.filter(\.rule.isCustom))
         customRulesByPath = [:]
@@ -493,13 +511,15 @@ final class AppModel {
     }
 
     func reloadBaseline() {
-        guard let engine, let root = primaryRoot else {
+        guard let root = primaryRoot else {
             latestSession = nil
             baselineSession = nil
             baselineCandidates = [:]
             return
         }
-        let latest = try? engine.sessions.latest(root: root)
+        // 直接基于内存中的全量 sessions（已按 finishedAt DESC, id DESC 排序）计算，不在主线程查询数据库。
+        let rootSessions = sessions.filter { $0.root == root }
+        let latest = rootSessions.first
         if diffState.toID == latestSession?.id, latestSession?.id != latest?.id {
             diffState.toID = nil
             diffState.fromID = nil
@@ -507,14 +527,15 @@ final class AppModel {
         latestSession = latest
         var candidates: [BaselineChoice: ScanSession] = [:]
         if let latest {
-            candidates[.previous] = try? engine.sessions.previous(of: latest)
+            candidates[.previous] = rootSessions.first { $0.finishedAt < latest.finishedAt }
             let calendar = Calendar.current
             for option in BaselineChoice.allCases {
                 guard let days = option.days,
                       let start = calendar.date(byAdding: .day, value: 1 - days, to: calendar.startOfDay(for: latest.finishedAt)) else { continue }
                 let dayStart = calendar.date(byAdding: .day, value: -1, to: start) ?? start
-                let daily = sessions.first { $0.root == root && $0.scheduled && $0.finishedAt >= dayStart && $0.finishedAt < start }
-                candidates[option] = daily ?? (try? engine.sessions.session(root: root, atOrBefore: start.addingTimeInterval(-0.001)))
+                let daily = rootSessions.first { $0.scheduled && $0.finishedAt >= dayStart && $0.finishedAt < start }
+                let cutoff = start.addingTimeInterval(-0.001)
+                candidates[option] = daily ?? rootSessions.first { $0.finishedAt <= cutoff }
             }
         }
         if candidates[baselineChoice] == nil && candidates[.previous] != nil { baselineChoice = .previous }
@@ -973,6 +994,7 @@ final class AppModel {
         do { try engine?.updateConfig(change) }
         catch { toast = error.localizedDescription }
         configRevision += 1
+        normalizedProtectedPaths = config.protectedPaths.map { PathUtil.normalize($0).lowercased() }
         if config.scanRoots != rootsChangedFrom { reloadBaseline() }
         if config.patrol != old {
             resetPatrol()

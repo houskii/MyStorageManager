@@ -32,19 +32,70 @@ public struct SnapshotDiffNode: Identifiable, Hashable, Sendable {
 /// 未授权跳过目录的扣减口径。快照对比和磁盘页共用，避免一边扣一边不扣。
 public struct SkippedAdjustment: Sendable {
     public let paths: [String]
+    private let skippedSet: Set<String>
     private let beforeSizes: [String: Int64]
     private let afterSizes: [String: Int64]
+    private let adjustmentByAncestor: [String: Int64]
+    private let hiddenByAncestor: [String: Int64]
+    private let beforeByAncestor: [String: Int64]
 
     public init(skipped: Set<String>, before: [String: Int64], after: [String: Int64]) {
         let usable = skipped.filter { !Self.isSystemVolumes($0) }
         var top: [String] = []
-        for path in usable.sorted(by: { $0.count < $1.count }) {
-            if top.contains(where: { PathUtil.isSameOrAncestor($0, of: path) }) { continue }
+        var topSet = Set<String>()
+        for path in usable.sorted(by: { $0.utf8.count < $1.utf8.count }) {
+            var covered = topSet.contains(path)
+            if !covered {
+                var p = PathUtil.parent(path)
+                while !p.isEmpty {
+                    if topSet.contains(p) { covered = true; break }
+                    if p == "/" { break }
+                    p = PathUtil.parent(p)
+                }
+            }
+            if covered { continue }
             top.append(path)
+            topSet.insert(path)
         }
         paths = top
+        skippedSet = topSet
         beforeSizes = before
         afterSizes = after
+
+        var adj: [String: Int64] = [:]
+        var hid: [String: Int64] = [:]
+        var bef: [String: Int64] = [:]
+        for item in top {
+            let b = before[item] ?? 0
+            let a = after[item] ?? 0
+            let d = a - b
+            let k: Int64 = if let av = after[item], av > 0 { av } else if let bv = before[item] { bv } else { a }
+            adj[item, default: 0] += d
+            var p = PathUtil.parent(item)
+            while !p.isEmpty {
+                adj[p, default: 0] += d
+                hid[p, default: 0] += k
+                bef[p, default: 0] += b
+                if p == "/" { break }
+                p = PathUtil.parent(p)
+            }
+        }
+        adjustmentByAncestor = adj
+        hiddenByAncestor = hid
+        beforeByAncestor = bef
+    }
+
+    public func isSkipped(_ path: String) -> Bool { skippedSet.contains(path) }
+
+    public func isUnderSkipped(_ path: String) -> Bool {
+        guard !skippedSet.isEmpty, path != "/" else { return false }
+        var p = PathUtil.parent(path)
+        while !p.isEmpty {
+            if skippedSet.contains(p) { return true }
+            if p == "/" { break }
+            p = PathUtil.parent(p)
+        }
+        return false
     }
 
     /// 跳过目录在“有数的一侧”的大小：重扫后还没读到时用上一次的大小，授权重扫后用这一次的大小。
@@ -60,27 +111,17 @@ public struct SkippedAdjustment: Sendable {
 
     /// 某个路径下（含自身）所有顶层跳过目录带来的假变化。
     public func adjustment(for path: String) -> Int64 {
-        paths.reduce(0) { result, skipped in
-            guard PathUtil.isSameOrAncestor(path, of: skipped) else { return result }
-            return result + delta(of: skipped)
-        }
+        adjustmentByAncestor[path] ?? 0
     }
 
     public func hidden(under path: String) -> Int64 {
-        paths.reduce(0) { result, skipped in
-            guard PathUtil.isAncestor(path, of: skipped) else { return result }
-            return result + knownBytes(of: skipped)
-        }
+        hiddenByAncestor[path] ?? 0
     }
 
     /// 百分比的分母：上一次大小扣掉其中未授权跳过的部分。
     public func percentBase(path: String, before: Int64?) -> Int64? {
         guard let before else { return nil }
-        let skipped = paths.reduce(Int64(0)) { result, item in
-            guard item != path, PathUtil.isAncestor(path, of: item) else { return result }
-            return result + (beforeSizes[item] ?? 0)
-        }
-        return before - skipped
+        return before - (beforeByAncestor[path] ?? 0)
     }
 
     public var skippedBytes: Int64 {
@@ -147,8 +188,8 @@ public struct SnapshotDiff: Sendable {
             let beforeBytes = before[path]?.bytes
             let afterBytes = after[path]?.bytes
             let delta = (afterBytes ?? 0) - (beforeBytes ?? 0)
-            let isSkipped = adjustment.paths.contains(path)
-            let isUnderSkipped = adjustment.paths.contains { $0 != path && PathUtil.isAncestor($0, of: path) }
+            let isSkipped = adjustment.isSkipped(path)
+            let isUnderSkipped = adjustment.isUnderSkipped(path)
             let real: Int64? = isSkipped ? nil : delta - adjustment.adjustment(for: path)
             let status: SnapshotDiffStatus
             if isSkipped {

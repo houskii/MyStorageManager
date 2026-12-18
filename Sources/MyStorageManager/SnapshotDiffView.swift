@@ -262,6 +262,7 @@ struct DiskRemainder: Identifiable, Equatable {
 
 struct DiskListing {
     var rows: [DiskLine] = []
+    var rowByID: [String: DiskRow] = [:]
     var rootRemainders: [DiskRemainder] = []
 }
 
@@ -346,6 +347,7 @@ extension DiskTree {
                 let inherited = automatic && !expansion.stopped.contains(row.path)
                 let open = branch && (expansion.opened.contains(row.path) || (inherited && known))
                 result.rows.append(DiskLine(row: row, trail: trail, last: last, open: open, branch: branch))
+                result.rowByID[row.path] = row
                 if open { walk(row.path, base: row.bytes, trail: trail + [!last], automatic: inherited) }
             }
             // 本层可能一项也没显示。子目录的提示挂在父行下，根目录单独显示。

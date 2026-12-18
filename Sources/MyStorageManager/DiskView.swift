@@ -560,7 +560,7 @@ struct DiskView: View {
         let lines = listing.rows
         let watched = Set(model.watched)
         let selection = model.diskSelection
-        let selected = lines.compactMap { selection.contains($0.id) ? $0.row : nil }
+        let selected = selection.compactMap { listing.rowByID[$0] }
         let currentPeriod = period
         let totalAdded = tree.rootAddedBytes
         let hasPeriod = currentPeriod.from != nil
@@ -578,9 +578,9 @@ struct DiskView: View {
                                             DiskRowContent(line: line, layout: layout, totalAdded: totalAdded, hasPeriod: hasPeriod, only: state.changesOnly,
                                                            git: model.gitMarks[line.id] ?? gitStatus(line.row), watched: watched.contains(line.id),
                                                            locked: model.isLocked(line.id), queued: model.isQueuedForCleanup(line.id), selected: selection.contains(line.id)) { name in
-                                                activate(line, name: name, in: lines)
+                                                activate(line, name: name)
                                             }.equatable()
-                                            .contextMenu { menu(line.row, selected: selected) }
+                                            .contextMenu { menu(line.row) }
                                             ForEach(line.remainders) { more in
                                                 showRemaining(more, layout: layout)
                                             }
@@ -592,7 +592,7 @@ struct DiskView: View {
                                 }
                             }
                             .onChange(of: scrollTarget.flatMap { target in
-                                ready && listedRevision == request.revision && lines.contains(where: { $0.id == target }) ? target : nil
+                                ready && listedRevision == request.revision && listing.rowByID[target] != nil ? target : nil
                             }, initial: true) { _, target in
                                 if let target {
                                     proxy.scrollTo(target, anchor: .center)
@@ -615,7 +615,8 @@ struct DiskView: View {
                 }.frame(maxWidth: .infinity)
                 if state.showInspector {
                     Divider()
-                    InspectorView(selectedRows: selected, period: currentPeriod, totalAdded: totalAdded, lines: lines,
+                    InspectorView(selectedRows: selected, period: currentPeriod, totalAdded: totalAdded,
+                                  moveSelection: moveSelection,
                                   locate: { scrollTarget = $0 }, close: { state.showInspector = false })
                         .frame(width: panel)
                 }
@@ -781,7 +782,18 @@ struct DiskView: View {
         state.changesOnly = false
     }
 
-    private func activate(_ line: DiskLine, name: Bool, in lines: [DiskLine]) {
+    private func moveSelection(_ step: Int) {
+        let rows = result.rows
+        let focus = model.diskSelection.count == 1 ? (model.diskSelection.first ?? "") : ""
+        let index = (rows.firstIndex { $0.id == focus } ?? (step > 0 ? -1 : rows.count)) + step
+        guard rows.indices.contains(index) else { return }
+        let target = rows[index].id
+        model.diskSelection = [target]
+        selectionAnchor = target
+        scrollTarget = target
+    }
+
+    private func activate(_ line: DiskLine, name: Bool) {
         let flags = NSEvent.modifierFlags
         let toggle = flags.contains(.command) || flags.contains(.control) || AppDelegate.lastLeftClickHadControl
         let shift = flags.contains(.shift)
@@ -789,7 +801,7 @@ struct DiskView: View {
         if toggle || shift {
             let outcome = DiskSelectionLogic.apply(
                 clicked: line.id,
-                in: lines.map(\.id),
+                in: result.rows.map(\.id),
                 current: model.diskSelection,
                 anchor: selectionAnchor,
                 modifiers: .init(toggle: toggle, shift: shift)
@@ -806,8 +818,12 @@ struct DiskView: View {
         }
     }
 
-    @ViewBuilder private func menu(_ row: DiskRow, selected: [DiskRow]) -> some View {
-        let rows = model.diskSelection.contains(row.path) ? selected : [row]
+    @ViewBuilder private func menu(_ row: DiskRow) -> some View {
+        let rows: [DiskRow] = if model.diskSelection.contains(row.path) {
+            model.diskSelection.compactMap { result.rowByID[$0] }
+        } else {
+            [row]
+        }
         Button("复制路径") { model.copy(rows.map(\.path).joined(separator: "\n")) }
         if !period.historical && !rows.contains(where: \.removed) {
             Button("在 Finder 中显示") { rows.forEach { model.reveal($0.path) } }
@@ -850,7 +866,7 @@ struct DiskView: View {
     }
 
     private func load() async {
-        guard let cache = model.reader, let store = model.engine?.sessions, !model.roots.isEmpty else { return }
+        guard let cache = model.reader, let store = model.readerSessions, !model.roots.isEmpty else { return }
         let id = key, path = root, interval = period
         problem = nil
         let initial = state.root != path

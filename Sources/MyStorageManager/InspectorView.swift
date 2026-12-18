@@ -7,7 +7,7 @@ struct InspectorView: View {
     var selectedRows: [DiskRow]
     var period: DiskPeriod
     var totalAdded: Int64
-    var lines: [DiskLine]
+    var moveSelection: (Int) -> Void
     var locate: (String) -> Void
     var close: () -> Void
 
@@ -89,10 +89,7 @@ struct InspectorView: View {
     }
 
     private func move(_ step: Int) {
-        let index = (lines.firstIndex { $0.id == focusPath } ?? (step > 0 ? -1 : lines.count)) + step
-        guard lines.indices.contains(index) else { return }
-        model.diskSelection = [lines[index].id]
-        locate(lines[index].id)
+        moveSelection(step)
     }
 
     // MARK: - 多选

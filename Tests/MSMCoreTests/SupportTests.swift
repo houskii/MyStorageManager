@@ -78,8 +78,19 @@ import Testing
         #expect(PathUtil.isAncestor("/a/b", of: "/a/b/c"))
         #expect(!PathUtil.isAncestor("/a/b", of: "/a/bc"))
         #expect(!PathUtil.isAncestor("/a/b", of: "/a/b"))
+        #expect(PathUtil.isAncestor("/", of: "/a"))
+        #expect(!PathUtil.isAncestor("/", of: "/"))
         #expect(PathUtil.components(of: "/a/b/c/d", under: "/a/b") == ["c", "d"])
         #expect(PathUtil.components(of: "/x", under: "/a") == nil)
+        #expect(PathUtil.parent("/") == "/")
+        #expect(PathUtil.parent("/a") == "/")
+        #expect(PathUtil.parent("/a/b") == "/a")
+        #expect(PathUtil.parent("/a/b/") == "/a")
+        #expect(PathUtil.parent("") == "")
+        #expect(PathUtil.lastComponent("/") == "/")
+        #expect(PathUtil.lastComponent("/a") == "a")
+        #expect(PathUtil.lastComponent("/a/b/") == "b")
+        #expect(PathUtil.lastComponent("") == "")
     }
 }
 

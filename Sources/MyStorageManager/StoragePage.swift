@@ -44,7 +44,7 @@ struct StoragePage: View {
                 }.padding(22)
             }
         }.task(id: "\(busy)-\(model.snapshotRevision)") {
-            guard let store = model.engine?.sessions else {
+            guard let store = model.readerSessions else {
                 warning = "无法读取快照信息"
                 return
             }

@@ -5,9 +5,9 @@ import SwiftUI
 extension AppModel {
     func isLocked(_ path: String) -> Bool {
         if ProtectedPaths.permanentLock(path) { return true }
-        guard !config.protectedPaths.isEmpty else { return false }
+        guard !normalizedProtectedPaths.isEmpty else { return false }
         let key = path.lowercased()
-        return config.protectedPaths.contains { PathUtil.isSameOrAncestor(PathUtil.normalize($0).lowercased(), of: key) }
+        return normalizedProtectedPaths.contains { PathUtil.isSameOrAncestor($0, of: key) }
     }
 
     func toggleLock(_ raw: String) {
