@@ -18,6 +18,103 @@ import Testing
         }
     }
 
+    @Test func wholeDiskReplayDistinguishesHistoryDoneFromDroppedRoot() {
+        let done = FSEventsHistory.RawEvent(path: "/", flags: 0x10)
+        let normal = FSEventsHistory.reduce([
+            .init(path: "/System/Volumes/Data", flags: 1), .init(path: "/Users/example/", flags: 0), done
+        ], under: ["/"])
+        #expect(!normal.requiresFullRescan)
+        #expect(normal.eventCount == 2)
+        let dropped = FSEventsHistory.reduce([
+            .init(path: "/Users/example/", flags: 0), .init(path: "/", flags: 0x03), done
+        ], under: ["/"])
+        #expect(dropped.requiresFullRescan)
+        #expect(dropped.changes == [.init(path: "/", recursive: true, dropped: true)])
+    }
+
+    @Test func droppedRootDuringCalibrationRebuildsFromDiskOnce() throws {
+        let f = try Fixture(), e = try f.engine(), root = f.path("tree")
+        try f.write("tree/a/seed", bytes: 32)
+        let first = try #require(try e.scanner.scan(path: root).session)
+        var reads = 0
+        e.scanner.readHistory = { _, watched, _ in
+            reads += 1
+            return FSEventsHistory.reduce([
+                .init(path: watched[0], flags: 0x03), .init(path: watched[0], flags: 0x10)
+            ], under: watched)
+        }
+        #expect(throws: MSMError.self) { try e.scanner.scan(path: root) }
+        var late: String?
+        let result = try e.scanner.scan(path: root) { item in
+            if item.phase == "补查校准期间的变更" {
+                late = try? f.write("tree/a/late", bytes: 1_500_000)
+            }
+        }
+        let path = try #require(late)
+        let session = try #require(result.session)
+        #expect(reads == 2)
+        #expect(result.mode == .full)
+        #expect(result.totalBytes == TreeScanner.measure(root)?.bytes)
+        #expect(try e.sessions.fileEntries(of: first.id)[path] == nil)
+        #expect(try e.sessions.fileEntries(of: session.id)[path] != nil)
+        #expect(try e.sessions.pendingCalibration(root: root) == nil)
+        #expect(try e.sessions.sessions(root: root).count == 2)
+        #expect(try e.store.db.scalarInt("SELECT count(*) FROM node WHERE parent IS NULL") == 1)
+    }
+
+    @Test func cancelledRebuildAfterReplayTimeoutRetainsLastSnapshot() throws {
+        let f = try Fixture(), e = try f.engine(), root = f.path("tree")
+        try f.write("tree/a/seed", bytes: 32)
+        let first = try #require(try e.scanner.scan(path: root).session)
+        let cursor = try e.cache.roots().first
+        try e.scanner.markPending(root: root, reason: "事件缺口")
+        e.scanner.readHistory = { _, _, _ in nil }
+        var cancel = false
+        #expect(throws: ScanCancelled.self) {
+            try e.scanner.scan(path: root, progress: { if $0.phase == "写入缓存" { cancel = true } },
+                               isCancelled: { cancel })
+        }
+        #expect(try e.cache.roots().first == cursor)
+        #expect(try e.sessions.latest(root: root)?.id == first.id)
+        #expect(try e.store.db.scalarInt("SELECT stage FROM scan_pending") != nil)
+        try f.write("tree/a/late", bytes: 1_500_000)
+        let retried = try e.scanner.scan(path: root)
+        #expect(retried.mode == .full)
+        #expect(retried.totalBytes == TreeScanner.measure(root)?.bytes)
+        #expect(try e.sessions.pendingCalibration(root: root) == nil)
+    }
+
+    @Test func forcedFullBypassesPendingReplayAndClearsStageAtomically() throws {
+        let f = try Fixture(), e = try f.engine(), root = f.path("tree")
+        try f.write("tree/a/seed", bytes: 32)
+        _ = try e.scanner.scan(path: root)
+        let cursor = try e.cache.roots().first
+        try e.scanner.markPending(root: root, reason: "事件缺口")
+        var cancel = false
+        #expect(throws: ScanCancelled.self) {
+            try e.scanner.scan(path: root, progress: { if $0.phase == "分批校准" { cancel = true } },
+                               isCancelled: { cancel })
+        }
+        let stage = try #require(try e.store.db.scalarInt("SELECT stage FROM scan_pending"))
+        try f.write("tree/a/late", bytes: 1_500_000)
+        e.scanner.readHistory = { _, _, _ in
+            Issue.record("全量扫描不应依赖事件流")
+            return nil
+        }
+        try e.store.db.execute("CREATE TRIGGER fail BEFORE INSERT ON snapshot_index BEGIN SELECT RAISE(ABORT,'failure'); END")
+        #expect(throws: SQLiteError.self) { try e.scanner.scan(path: root, forceFull: true) }
+        #expect(try e.cache.roots().first == cursor)
+        #expect(try e.cache.node(id: stage) != nil)
+        #expect(try e.store.db.scalarInt("SELECT stage FROM scan_pending") == stage)
+        try e.store.db.execute("DROP TRIGGER fail")
+        let result = try e.scanner.scan(path: root, forceFull: true)
+        #expect(result.mode == .full)
+        #expect(result.totalBytes == TreeScanner.measure(root)?.bytes)
+        #expect(try e.sessions.pendingCalibration(root: root) == nil)
+        #expect(try e.cache.node(id: stage) == nil)
+        #expect(try e.sessions.sessions(root: root).count == 2)
+    }
+
     @Test func versionsSurviveRebaseAndDeletion() throws {
         let f = try Fixture(), e = try f.engine(), root = f.path("tree")
         let path = try f.write("tree/a/b/c/d/data", bytes: 2_000_000)

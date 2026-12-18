@@ -110,7 +110,8 @@ public final class ScanService: @unchecked Sendable {
         }
         let pending = try sessions.pendingCalibration(root: path)
         do {
-            let staged = try pending.map { _ in
+            // 显式全量扫描从磁盘重新建立基线，不依赖旧暂存树或事件回放。
+            let staged = forceFull ? nil : try pending.map { _ in
                 try stageCalibration(path: path, info: info, uuid: uuid, policy: policy, options: options,
                                      progress: progress, isCancelled: isCancelled)
             }
@@ -123,6 +124,11 @@ public final class ScanService: @unchecked Sendable {
                 } else {
                     outcome = try refresh(path: path, info: info, uuid: uuid, policy: policy, options: options,
                                           forceFull: forceFull, progress: progress, isCancelled: isCancelled)
+                    if pending != nil, outcome.mode == .full {
+                        // 与新缓存、游标和快照一起提交，失败时仍可继续原来的校准。
+                        try discardStage(root: path)
+                        try store.db.run("DELETE FROM scan_pending WHERE root = ?", [path])
+                    }
                 }
                 guard let node = try cache.node(path: path),
                       let current = FileStat.lstat(path), current.isDirectory, current.inode == info.inode,
@@ -152,7 +158,7 @@ public final class ScanService: @unchecked Sendable {
                 let missing = try cache.flaggedNodes([.denied, .error, .skipped, .mountPoint], under: path).count
                 outcome.unavailableDirectories = missing
                 outcome.directoryCoverage = max(0, 1 - Double(missing + outcome.deferred.count) / Double(max(1, node.totalDirs + 1)))
-                if staged != nil || (outcome.recursiveScans ?? 0) > 0 {
+                if pending != nil || (outcome.recursiveScans ?? 0) > 0 {
                     // 瞬时 I/O 错误不能当作已修复的事件缺口。明确无权限的范围另以 skipped 标记。
                     if let failed = try cache.flaggedNodes(.error, under: path).first {
                         throw EventGap(root: containing?.path ?? path, reason: "校准读取失败：\(failed.path)")
@@ -290,8 +296,16 @@ public final class ScanService: @unchecked Sendable {
             progress?(ScanProgress(phase: "读取上次扫描以来的变更记录：已收到 \(count) 条"))
         }
         if isCancelled?() == true { throw ScanCancelled() }
-        guard let history, nextEventID >= root.eventID, !history.requiresFullRescan,
-              !history.changes.contains(where: { $0.recursive && PathUtil.isSameOrAncestor($0.path, of: watched) }) else {
+        let recursiveRoot = history?.changes.contains { $0.recursive && PathUtil.isSameOrAncestor($0.path, of: watched) } == true
+        // 校准回放也可能丢事件（根上的 MustScanSubDirs | UserDropped）或超时。
+        // 不能发布漏掉期间变更的暂存树。重新从头扫描一次，以这次开扫前的游标为准。
+        if replay, scope == root.path, history == nil || recursiveRoot {
+            progress?(ScanProgress(phase: "校准期间变更记录不完整，重新全量扫描"))
+            return try fullRescan(nodeID: nodeID, path: scope, rootToUpdate: root, roots: cache.roots(),
+                                  uuid: uuid, options: options, reason: "校准期间变更记录不完整，已重新全量扫描",
+                                  progress: progress, isCancelled: isCancelled)
+        }
+        guard let history, nextEventID >= root.eventID, !history.requiresFullRescan, !recursiveRoot else {
             throw EventGap(root: root.path, reason: "事件历史缺失或扫描根发生变化")
         }
         func mapped(_ path: String) -> String {

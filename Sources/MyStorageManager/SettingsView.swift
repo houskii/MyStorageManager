@@ -11,6 +11,7 @@ enum SettingsTab: String, CaseIterable {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @SceneStorage("settingsTab") private var tab = SettingsTab.general
+    @AppStorage("showLocalAnalysisBanner") private var showLocalAnalysisBanner = true
     @State private var skippedPrivacyPaths: [String] = []
 
     var body: some View {
@@ -55,6 +56,11 @@ struct SettingsView: View {
             Form {
                 Section("快照与缓存") {
                     SnapshotStorageView(detailed: false)
+                }
+                Section("界面") {
+                    Toggle("在磁盘页顶部显示本地分析横幅", isOn: $showLocalAnalysisBanner)
+                    Text("关闭后仍可从左侧「巡检 Agent」查看整盘分析。存在待校准缺口或缺少可比快照时会自动隐藏。")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 Section("权限") {
                     permission

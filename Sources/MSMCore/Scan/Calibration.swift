@@ -26,11 +26,16 @@ extension ScanService {
         var read: Int64 = 0
     }
 
+    /// 在替换或清除待校准记录的同一事务内丢弃旧暂存树。
+    func discardStage(root: String) throws {
+        if let stage = try store.db.scalarInt("SELECT stage FROM scan_pending WHERE root = ?", [root]) {
+            try cache.removeSubtree(id: stage)
+        }
+    }
+
     func markPending(root: String, reason: String) throws {
         try store.db.transaction {
-            if let stage = try store.db.scalarInt("SELECT stage FROM scan_pending WHERE root = ?", [root]) {
-                try cache.removeSubtree(id: stage)
-            }
+            try discardStage(root: root)
             try store.db.run("INSERT OR REPLACE INTO scan_pending(root,reason,started_at) VALUES(?,?,?)",
                              [root, reason, Date().timeIntervalSince1970])
         }
@@ -58,9 +63,7 @@ extension ScanService {
             let top = try TreeScanner(options: shallow).scan(path: path, isCancelled: isCancelled)
             guard top.flags.isDisjoint(with: [.error, .denied]) else { throw MSMError("校准根目录不可读") }
             stage = try db.transaction {
-                if let old = try db.scalarInt("SELECT stage FROM scan_pending WHERE root = ?", [path]) {
-                    try cache.removeSubtree(id: old)
-                }
+                try discardStage(root: path)
                 let id = try cache.insertRoot(path: "", scanned: top, device: info.device, uuid: uuid, eventID: anchor, staged: true)
                 try db.run("UPDATE scan_pending SET stage=?, anchor=?, policy=?, uuid=?, device=? WHERE root=?",
                            [id, anchor, policy, uuid, Int(info.device), path])
@@ -118,8 +121,10 @@ extension ScanService {
         guard result.deferred.isEmpty else { throw EventGap(root: root.path, reason: "校准仍有未处理目录") }
         try db.run("UPDATE scan_root SET full_scan_at = scan_at WHERE path = ?", [root.path])
         try db.run("DELETE FROM scan_pending WHERE root = ?", [root.path])
-        result.mode = .full
-        result.reason = "事件缺口已分批全量校准，补查期间事件 \(result.eventCount ?? 0) 条"
+        if result.mode == .incremental {
+            result.mode = .full
+            result.reason = "事件缺口已分批全量校准，补查期间事件 \(result.eventCount ?? 0) 条"
+        }
         result.directoriesRead += stage.read
         return result
     }

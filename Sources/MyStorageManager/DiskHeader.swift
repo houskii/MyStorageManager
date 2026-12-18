@@ -3,6 +3,7 @@ import MSMCore
 
 struct DiskHeader: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("showLocalAnalysisBanner") private var showLocalAnalysisBanner = true
     let tree: DiskTree?
     let period: DiskPeriod
     let width: CGFloat
@@ -12,14 +13,17 @@ struct DiskHeader: View {
         return (model.volume.total, model.volume.free)
     }
 
-    private var message: String {
+    /// 待校准、缺少可比快照或分析不可用时返回 nil，避免在顶部展示误导性摘要。
+    private var analysisMessage: String? {
+        guard let tree, period.to != nil, period.from != nil else { return nil }
+        if tree.warning?.hasPrefix("待校准") == true { return nil }
         if let advice = model.advice, advice.from == period.from?.id, advice.session.id == period.to?.id {
+            if advice.warnings.contains("pending_calibration") { return nil }
             return advice.summary
         }
-        if period.to == nil && tree != nil { return "当前显示扫描缓存，重新扫描后生成快照。" }
-        guard let net = period.net else { return tree == nil ? "扫描后可查看空间分布和变化" : "暂无可比快照，已显示当前占用" }
+        guard let net = period.net else { return nil }
         var text = "\(period.title)全盘已用空间净变化 \(DiskPeriod.signed(net))"
-        if let tree, let item = tree.children[tree.root]?.max(by: { $0.deltaSortKey < $1.deltaSortKey }),
+        if let item = tree.children[tree.root]?.max(by: { $0.deltaSortKey < $1.deltaSortKey }),
            item.deltaSortKey > 0 {
             text += "，\(item.name) 增长 \(Format.bytes(item.deltaSortKey))"
         }
@@ -66,20 +70,34 @@ struct DiskHeader: View {
                 }.buttonStyle(.borderedProminent)
             }.controlSize(.large)
             if let tree { capacity(tree) }
-            Button { model.navigate(page: period.to == nil ? .storage : .agent) } label: {
-                HStack(spacing: 10) {
-                    Label("本地分析", systemImage: "sparkles").bold()
-                    Text(message).foregroundStyle(Color.primary)
-                    Spacer(minLength: 4)
-                    Text(period.to == nil ? "扫描与快照" : "查看分析").bold()
-                    Image(systemName: "arrow.right")
-                }.font(.callout).foregroundStyle(DiskStyle.accent)
-                    .padding(.horizontal, 14).frame(height: 44)
-                    .background(LinearGradient(colors: [DiskStyle.accent.opacity(0.12), .blue.opacity(0.06)],
-                                               startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(DiskStyle.accent.opacity(0.2)))
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            if showLocalAnalysisBanner, let msg = analysisMessage {
+                HStack(spacing: 8) {
+                    Button { model.navigate(page: .agent) } label: {
+                        HStack(spacing: 10) {
+                            Label("本地分析", systemImage: "sparkles").bold()
+                            Text(msg).foregroundStyle(Color.primary).truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Text("查看分析").bold()
+                            Image(systemName: "arrow.right")
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    Button { showLocalAnalysisBanner = false } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("关闭本地分析横幅（可在设置 → 常规中重新开启）")
+                    .accessibilityLabel("关闭本地分析横幅")
+                }
+                .font(.callout).foregroundStyle(DiskStyle.accent)
+                .padding(.leading, 14).padding(.trailing, 8).frame(height: 44)
+                .background(LinearGradient(colors: [DiskStyle.accent.opacity(0.12), .blue.opacity(0.06)],
+                                           startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(DiskStyle.accent.opacity(0.2)))
+            }
         }
         .lineLimit(1).padding(.top, 17).padding(.horizontal, width < 800 ? 14 : 23)
     }
