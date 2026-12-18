@@ -684,9 +684,23 @@ final class AppModel {
         scanPath = target
         scanProgress = ScanProgress(phase: "准备")
         Task.detached(priority: scheduled ? .utility : .userInitiated) {
+            let report: (ScanProgress) -> Void = { progress in
+                Task { @MainActor in self.scanProgress = progress }
+            }
             do {
-                let outcome = try engine.scanner.scan(path: target, forceFull: full, scheduled: scheduled) { progress in
-                    Task { @MainActor in self.scanProgress = progress }
+                let hadPending = (try? engine.sessions.pendingCalibration(root: target)) != nil
+                let outcome: ScanOutcome
+                do {
+                    outcome = try engine.scanner.scan(path: target, forceFull: full, scheduled: scheduled, progress: report)
+                } catch {
+                    // 用户手动点扫描时若刚触发事件缺口标记，直接无缝转入根目录全量校准，无需报错后再点一次。
+                    let nowPending = (try? engine.sessions.pendingCalibration(root: target)) != nil
+                    if !scheduled && !hadPending && nowPending {
+                        report(ScanProgress(phase: "变更记录有缺口，直接全量扫描根目录"))
+                        outcome = try engine.scanner.scan(path: target, forceFull: full, scheduled: false, progress: report)
+                    } else {
+                        throw error
+                    }
                 }
                 await MainActor.run {
                     self.lastOutcome = outcome
