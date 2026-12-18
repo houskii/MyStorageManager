@@ -131,8 +131,18 @@ final class AppModel {
 
     // 不让 SwiftUI 的每个行闭包都捕获并比较一整份重新构建的 Git 路径字典。
     private(set) var gitMarks: [String: String] = [:]
+    @ObservationIgnored private var worktreesByPath: [String: RepositoryContext] = [:]
     var inventory: GitInventory? {
-        didSet { gitMarks = makeGitMarks() }
+        didSet {
+            gitMarks = makeGitMarks()
+            var map: [String: RepositoryContext] = [:]
+            for clone in inventory?.allClones ?? [] {
+                for worktree in clone.worktrees where worktree.exists {
+                    map[worktree.path] = RepositoryContext(clone: clone, worktree: worktree)
+                }
+            }
+            worktreesByPath = map
+        }
     }
     private func makeGitMarks() -> [String: String] {
         var marks = [String: String]()
@@ -353,20 +363,16 @@ final class AppModel {
         var worktree: GitWorktree
     }
 
-    /// 包含某路径的最深工作区。
+    /// 包含某路径的最深工作区（沿父链 O(深度) 查哈希表，避免每次点击遍历全部仓库）。
     func repository(containing path: String) -> RepositoryContext? {
-        guard let inventory else { return nil }
-        var best: RepositoryContext?
-        for clone in inventory.allClones {
-            for worktree in clone.worktrees where worktree.exists {
-                if PathUtil.isSameOrAncestor(worktree.path, of: path) {
-                    if best == nil || worktree.path.count > best!.worktree.path.count {
-                        best = RepositoryContext(clone: clone, worktree: worktree)
-                    }
-                }
-            }
+        guard !worktreesByPath.isEmpty else { return nil }
+        var p = path
+        while !p.isEmpty {
+            if let hit = worktreesByPath[p] { return hit }
+            if p == "/" { break }
+            p = PathUtil.parent(p)
         }
-        return best
+        return nil
     }
 
     func gitStatus(for path: String, in directory: String) -> GitEntryStatus? {

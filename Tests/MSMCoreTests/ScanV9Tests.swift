@@ -146,4 +146,37 @@ import Testing
         #expect(caughtUp.session != nil)
         #expect(caughtUp.totalBytes == TreeScanner.measure(root)?.bytes)
     }
+
+    @Test func calibrationHandlesRemovedChildAndMountPointWithoutLooping() throws {
+        let f = try Fixture()
+        try f.write("root/keep/a.bin", bytes: 40_000)
+        try f.write("root/vanish/b.bin", bytes: 20_000)
+        try f.write("root/fake_mount/c.bin", bytes: 10_000)
+        let e = try f.engine()
+        let root = f.path("root")
+        let first = try e.scanner.scan(path: root)
+        #expect(first.session != nil)
+
+        // 触发待校准
+        e.scanner.readHistory = { _, _, _ in .init(changes: [], requiresFullRescan: true, eventCount: 1) }
+        #expect(throws: Error.self) { try e.scanner.scan(path: root) }
+        #expect(try e.sessions.pendingCalibration(root: root) != nil)
+
+        // 中途取消后：把一个待校准的一级目录删掉，把另一个在数据库中模拟成已暂存但随后变成文件，继续校准应成功而非死循环。
+        var cancelledOnce = false
+        e.scanner.readHistory = { _, _, _ in .init(changes: [], requiresFullRescan: false, eventCount: 0) }
+        #expect(throws: ScanCancelled.self) {
+            try e.scanner.scan(path: root, progress: { p in
+                if p.phase == "分批校准" && p.step >= 1 { cancelledOnce = true }
+            }, isCancelled: { cancelledOnce })
+        }
+        try FileManager.default.removeItem(atPath: f.path("root/vanish"))
+        try FileManager.default.removeItem(atPath: f.path("root/fake_mount"))
+        try f.write("root/fake_mount", bytes: 128)
+
+        let finished = try e.scanner.scan(path: root)
+        #expect(finished.session != nil)
+        #expect(try e.sessions.pendingCalibration(root: root) == nil)
+        #expect(finished.reason.contains("补查期间事件 0 条"))
+    }
 }

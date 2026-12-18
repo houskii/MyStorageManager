@@ -75,8 +75,17 @@ extension ScanService {
             if isCancelled?() == true { throw ScanCancelled() }
             let target = PathUtil.join(path, child.name)
             progress?(ScanProgress(directories: stage.read, phase: "分批校准", step: done + 1, steps: batches.count, current: target))
-            guard let stat = FileStat.lstat(target), stat.isDirectory, stat.device == info.device else {
-                throw EventGap(root: path, reason: "校准目录发生变化")
+            guard let stat = FileStat.lstat(target), stat.isDirectory else {
+                // 分批校准期间该一级目录被删除或变为非目录：移除暂存节点，后续 replay 会核对最新状态。
+                try cache.removeSubtree(id: child.id)
+                done += 1
+                continue
+            }
+            if stat.device != info.device {
+                // 跨卷挂载点（例如 /dev 或外接卷）：标记 mountPoint 并清除 pendingBatch，不作废整次校准。
+                try db.run("UPDATE node SET flags = ? WHERE id = ?", [NodeFlags.mountPoint.rawValue, child.id])
+                done += 1
+                continue
             }
             let scanned = try TreeScanner(options: options).scan(path: target, rootName: child.name,
                                                                 progress: progress, isCancelled: isCancelled)

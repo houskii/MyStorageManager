@@ -224,11 +224,24 @@ struct DiskTree: Equatable {
     }
 
     mutating func populate(_ paths: Set<String>, cache: TreeCache) throws {
-        revision = UUID()
-        for path in paths.subtracting(loaded) {
+        let updates = try Self.fetchChildren(paths: paths.subtracting(loaded), root: root, indexed: indexed, cache: cache)
+        applyPopulated(updates)
+    }
+
+    /// 仅从缓存读取待展开目录的直接子项，避免跨线程整份拷贝 DiskTree 的大字典。
+    static func fetchChildren(
+        paths: Set<String>,
+        root: String,
+        indexed: [String: DiskRow],
+        cache: TreeCache
+    ) throws -> [String: [DiskRow]] {
+        var updates: [String: [DiskRow]] = [:]
+        for path in paths {
             guard PathUtil.isSameOrAncestor(root, of: path) else { continue }
-            loaded.insert(path)
-            guard let id = try cache.nodeID(for: path) else { continue }
+            guard let id = try cache.nodeID(for: path) else {
+                updates[path] = []
+                continue
+            }
             var rows = try cache.children(of: id, limit: -1).map { child in
                 let p = PathUtil.join(path, child.name)
                 var row = indexed[p] ?? DiskRow(path: p, name: child.name, bytes: child.totalBytes,
@@ -245,10 +258,32 @@ struct DiskTree: Equatable {
                 return indexed[p] ?? DiskRow(path: p, name: file.name, bytes: file.bytes,
                         files: 1, dirs: 0, newest: file.modified, isDirectory: false, flags: [])
             }
-            let present = Set(rows.map(\.path))
-            rows += (children[path] ?? []).filter { $0.removed && !present.contains($0.path) }
-            children[path] = rows
+            updates[path] = rows
         }
+        return updates
+    }
+
+    mutating func applyPopulated(_ updates: [String: [DiskRow]]) {
+        guard !updates.isEmpty else { return }
+        revision = UUID()
+        for (path, fetched) in updates {
+            loaded.insert(path)
+            if fetched.isEmpty { continue }
+            let present = Set(fetched.map(\.path))
+            var merged = fetched
+            merged += (children[path] ?? []).filter { $0.removed && !present.contains($0.path) }
+            children[path] = merged
+        }
+    }
+
+    func indexedSubset(for paths: Set<String>) -> [String: DiskRow] {
+        var sub: [String: DiskRow] = [:]
+        for parent in paths {
+            for row in children[parent] ?? [] {
+                if let entry = indexed[row.path] { sub[row.path] = entry }
+            }
+        }
+        return sub
     }
 }
 

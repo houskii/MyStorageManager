@@ -154,7 +154,9 @@ public final class TreeScanner {
                             child.ino = entry.inode
                             node.children.append(child)
                             if entry.name == ".git" { node.flags.insert(.gitRoot) }
-                            if entry.device != device {
+                            // getattrlistbulk 对挂载点（如 /dev）可能返回父卷的 devID；浅扫或根目录一级子项用 lstat 核实真实设备号。
+                            let realDevice = (options.shallow || nodePath == "/") ? (FileStat.lstat(childPath)?.device ?? entry.device) : entry.device
+                            if realDevice != device {
                                 child.flags.insert(.mountPoint)
                             } else if skip.contains(childPath) {
                                 child.flags.insert(.skipped)

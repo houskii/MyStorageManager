@@ -525,7 +525,7 @@ struct DiskView: View {
         }
         .background(WorkspaceStyle.paper).tint(DiskStyle.accent)
         .task(id: key) { await load() }
-        .task(id: state.normal.opened) { await populate() }
+        .task(id: state.expansion.opened) { await populate() }
         .onChange(of: model.diskSelection) { _, selection in
             if let path = selection.first, selection.count == 1,
                PathUtil.parent(path) == model.browserPath && model.browserPath != root,
@@ -904,17 +904,17 @@ struct DiskView: View {
 
     private func populate() async {
         guard let value = tree, let reader = model.reader, loadedKey == key, !period.historical else { return }
-        let paths = state.normal.opened.subtracting(value.loaded)
+        let paths = state.expansion.opened.subtracting(value.loaded)
         guard !paths.isEmpty else { return }
         let id = key
+        let treeRoot = value.root
+        let subset = value.indexedSubset(for: paths)
         do {
-            let next = try await Task.detached { [value] in
-                var updated = value
-                try updated.populate(paths, cache: reader)
-                return updated
+            let updates = try await Task.detached(priority: .userInitiated) {
+                try DiskTree.fetchChildren(paths: paths, root: treeRoot, indexed: subset, cache: reader)
             }.value
             guard !Task.isCancelled, id == key else { return }
-            tree = next
+            tree?.applyPopulated(updates)
         } catch {
             if !Task.isCancelled { problem = error.localizedDescription }
         }
