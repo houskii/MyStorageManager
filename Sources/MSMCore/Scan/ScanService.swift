@@ -158,12 +158,6 @@ public final class ScanService: @unchecked Sendable {
                 let missing = try cache.flaggedNodes([.denied, .error, .skipped, .mountPoint], under: path).count
                 outcome.unavailableDirectories = missing
                 outcome.directoryCoverage = max(0, 1 - Double(missing + outcome.deferred.count) / Double(max(1, node.totalDirs + 1)))
-                if pending != nil || (outcome.recursiveScans ?? 0) > 0 {
-                    // 瞬时 I/O 错误不能当作已修复的事件缺口。明确无权限的范围另以 skipped 标记。
-                    if let failed = try cache.flaggedNodes(.error, under: path).first {
-                        throw EventGap(root: containing?.path ?? path, reason: "校准读取失败：\(failed.path)")
-                    }
-                }
                 if missing > 0 { outcome.reason += "，未展开 \(missing) 个目录" }
                 if isCancelled?() == true { throw ScanCancelled() }
                 if recordSession && outcome.deferred.isEmpty {
@@ -331,8 +325,15 @@ public final class ScanService: @unchecked Sendable {
             if node.nodeFlags.contains(.skipped) || node.nodeFlags.contains(.mountPoint) { continue }
             let exact = nearest.path == changed
             let live = exact ? FileStat.lstat(nearest.path) : nil
-            if exact, live?.isDirectory == true, live?.device != root.device {
-                throw EventGap(root: root.path, reason: "挂载点已变化")
+            if exact, let live, live.isDirectory, live.device != root.device {
+                if nearest.path == scope {
+                    throw EventGap(root: root.path, reason: "挂载点已变化")
+                }
+                let placeholder = ScanNode(name: PathUtil.lastComponent(nearest.path), mtime: live.modified)
+                placeholder.ino = live.inode
+                placeholder.flags.insert(.mountPoint)
+                try cache.replaceSubtree(id: nearest.id, with: placeholder)
+                continue
             }
             if exact, live?.isDirectory == true, change.recursive || live?.inode != UInt64(bitPattern: node.ino) {
                 rescans.insert(nearest.path)
@@ -385,10 +386,21 @@ public final class ScanService: @unchecked Sendable {
             if FileStat.lstat(path)?.isDirectory == true {
                 progress?(ScanProgress(directories: directoriesRead, phase: "整体重扫变化较大的目录", step: processed + 1, steps: total, current: path))
                 let started = ProcessInfo.processInfo.systemUptime
-                let scanned = try scanner.scan(path: path, rootName: PathUtil.lastComponent(path), progress: subtreeProgress("整体重扫变化较大的目录", path), isCancelled: isCancelled)
-                try cache.replaceSubtree(id: id, with: scanned)
-                directoriesRead += scanned.directoriesRead
-                measure(path, "递归事件", started, scanned.directoriesRead)
+                do {
+                    let scanned = try scanner.scan(path: path, rootName: PathUtil.lastComponent(path), progress: subtreeProgress("整体重扫变化较大的目录", path), isCancelled: isCancelled)
+                    try cache.replaceSubtree(id: id, with: scanned)
+                    directoriesRead += scanned.directoriesRead
+                    measure(path, "递归事件", started, scanned.directoriesRead)
+                } catch is ScanCancelled {
+                    throw ScanCancelled()
+                } catch {
+                    if path == scope { throw error }
+                    if FileStat.lstat(path)?.isDirectory != true {
+                        try cache.removeSubtree(id: id)
+                    } else {
+                        try store.db.run("UPDATE node SET flags = flags | ? WHERE id = ?", [NodeFlags.error.rawValue, id])
+                    }
+                }
             } else if path != scope {
                 try cache.removeSubtree(id: id)
             }
@@ -477,7 +489,19 @@ public final class ScanService: @unchecked Sendable {
                 if entry.name == ".git" { flags.formUnion([.gitRoot, .gitLink]) }
             }
         }
-        guard status == 0 else { throw MSMError("重读目录失败（\(status)）：\(path)，已保留上次快照") }
+        if status != 0 {
+            if path == scope {
+                throw MSMError("重读目录失败（\(status)）：\(path)，已保留上次快照")
+            }
+            if status == ENOENT || status == ENOTDIR {
+                try cache.removeSubtree(id: id)
+                return (0, [], 0)
+            }
+            // 子目录无权限（如 EACCES=13 / EPERM=1）或瞬时读取错误：保留已有大小并打标记跳过，不阻断整次扫描。
+            let issue: NodeFlags = (status == EACCES || status == EPERM) ? .denied : .error
+            try store.db.run("UPDATE node SET flags = flags | ? WHERE id = ?", [issue.rawValue, id])
+            return (1, [], 0)
+        }
 
         var read: Int64 = 1
         var newSubtrees: [String] = []
@@ -501,11 +525,21 @@ public final class ScanService: @unchecked Sendable {
                 let cachedIno = UInt64(bitPattern: cached.ino)
                 if cachedIno != entry.inode || !cached.nodeFlags.isDisjoint(with: [.mountPoint, .skipped]) {
                     let started = ProcessInfo.processInfo.systemUptime
-                    let scanned = try scanner.scan(path: childPath, rootName: name, progress: progress(childPath), isCancelled: isCancelled)
-                    try cache.replaceSubtree(id: cached.id, with: scanned)
-                    measure(childPath, "目录替换", started, scanned.directoriesRead)
-                    read += scanned.directoriesRead
-                    newSubtrees.append(childPath)
+                    do {
+                        let scanned = try scanner.scan(path: childPath, rootName: name, progress: progress(childPath), isCancelled: isCancelled)
+                        try cache.replaceSubtree(id: cached.id, with: scanned)
+                        measure(childPath, "目录替换", started, scanned.directoriesRead)
+                        read += scanned.directoriesRead
+                        newSubtrees.append(childPath)
+                    } catch is ScanCancelled {
+                        throw ScanCancelled()
+                    } catch {
+                        if FileStat.lstat(childPath)?.isDirectory != true {
+                            try cache.removeSubtree(id: cached.id)
+                        } else {
+                            try store.db.run("UPDATE node SET flags = flags | ? WHERE id = ?", [NodeFlags.error.rawValue, cached.id])
+                        }
+                    }
                 }
                 continue
             }
@@ -521,11 +555,22 @@ public final class ScanService: @unchecked Sendable {
                 try cache.addSubtree(parent: id, scanned: placeholder)
             } else {
                 let started = ProcessInfo.processInfo.systemUptime
-                let scanned = try scanner.scan(path: childPath, rootName: name, progress: progress(childPath), isCancelled: isCancelled)
-                try cache.addSubtree(parent: id, scanned: scanned)
-                measure(childPath, "新增目录", started, scanned.directoriesRead)
-                read += scanned.directoriesRead
-                newSubtrees.append(childPath)
+                do {
+                    let scanned = try scanner.scan(path: childPath, rootName: name, progress: progress(childPath), isCancelled: isCancelled)
+                    try cache.addSubtree(parent: id, scanned: scanned)
+                    measure(childPath, "新增目录", started, scanned.directoriesRead)
+                    read += scanned.directoriesRead
+                    newSubtrees.append(childPath)
+                } catch is ScanCancelled {
+                    throw ScanCancelled()
+                } catch {
+                    if FileStat.lstat(childPath)?.isDirectory == true {
+                        let placeholder = ScanNode(name: name, mtime: entry.modified)
+                        placeholder.ino = entry.inode
+                        placeholder.flags.insert(.error)
+                        try cache.addSubtree(parent: id, scanned: placeholder)
+                    }
+                }
             }
         }
         try cache.updateOwn(id: id, mtime: info.modified, ownBytes: ownBytes, ownFiles: ownFiles, newestOwn: newestOwn, flags: flags, bigFiles: bigFiles)

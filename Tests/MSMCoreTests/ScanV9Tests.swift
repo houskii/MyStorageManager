@@ -276,4 +276,44 @@ import Testing
         #expect(try e.sessions.pendingCalibration(root: root) == nil)
         #expect(finished.reason.contains("补查期间事件 0 条"))
     }
+
+    @Test func incrementalRereadSkipsPermissionDeniedDirectoryAndKeepsSize() throws {
+        let f = try Fixture()
+        try f.write("root/locked/data.bin", bytes: 100_000)
+        try f.write("root/other/file.bin", bytes: 50_000)
+        let e = try f.engine()
+        let root = f.path("root")
+        let locked = f.path("root/locked")
+        let other = f.path("root/other")
+
+        let first = try e.scanner.scan(path: root)
+        #expect(first.session != nil)
+        let originalLockedBytes = try #require(try e.cache.node(path: locked)?.totalBytes)
+        #expect(originalLockedBytes > 0)
+
+        // 模拟类似 /Library/Caches/com.apple.iconservices.store 的 EACCES(13) 无权限目录
+        #expect(chmod(locked, 0o000) == 0)
+        defer { _ = chmod(locked, 0o755) }
+        try f.write("root/other/added.bin", bytes: 200_000)
+
+        e.scanner.readHistory = { _, _, _ in
+            .init(changes: [
+                .init(path: locked, recursive: false),
+                .init(path: other, recursive: false)
+            ], requiresFullRescan: false, eventCount: 2)
+        }
+        let second = try e.scanner.scan(path: root)
+        #expect(second.session != nil)
+        let lockedAfter = try #require(try e.cache.node(path: locked))
+        #expect(lockedAfter.nodeFlags.contains(.denied))
+        #expect(lockedAfter.totalBytes == originalLockedBytes)
+        let otherAfter = try #require(try e.cache.node(path: other))
+        #expect(otherAfter.totalBytes >= 250_000)
+
+        // 权限恢复后再次增量重读应自动清除 denied 标记
+        #expect(chmod(locked, 0o755) == 0)
+        let third = try e.scanner.scan(path: root)
+        #expect(third.session != nil)
+        #expect(try e.cache.node(path: locked)?.nodeFlags.contains(.denied) == false)
+    }
 }

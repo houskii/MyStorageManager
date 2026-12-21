@@ -178,7 +178,7 @@ public final class TreeScanner {
                     }
                     if status == EACCES || status == EPERM {
                         node.flags.insert(.denied)
-                    } else if status != 0 {
+                    } else if status != 0 && !(node !== root && (status == ENOENT || status == ENOTDIR)) {
                         node.flags.insert(.error)
                     }
                     local.directories += 1
