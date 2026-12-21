@@ -131,13 +131,14 @@ struct GitView: View {
         WorkspaceHeader(.git) {
             if model.isRefreshingGit {
                 ProgressView().controlSize(.small)
-                Text(model.gitProgress ?? "正在盘点…").lineLimit(1)
+                Text(model.gitProgress ?? "正在盘点…").lineLimit(1).font(.callout)
             } else if let inventory = model.inventory {
-                Text("盘点于 \(Format.relative(inventory.generatedAt))")
+                Text("盘点于 \(Format.relative(inventory.generatedAt))").font(.callout).foregroundStyle(.secondary)
             }
             Button("磁盘空间") { model.navigate(page: .disk) }
+                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
             Button(model.inventory == nil ? "盘点" : "重新盘点") { model.refreshGit() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
                 .disabled(model.isRefreshingGit || (model.inventory == nil && model.roots.isEmpty))
         }
     }
@@ -208,16 +209,22 @@ struct GitView: View {
     }
 
     private func toolbar(_ groups: [RepoGroup]) -> some View {
-        HStack(spacing: 8) {
-            TextField("搜索仓库、路径、分支", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 132, maxWidth: 240)
-            ViewThatFits(in: .horizontal) {
-                Picker("筛选", selection: $filter) { filters(groups) }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                Picker("筛选", selection: $filter) { filters(groups) }
-                    .labelsHidden().fixedSize()
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                TextField("搜索仓库、路径、分支", text: $query).textFieldStyle(.plain).font(.system(size: 12))
             }
+            .padding(.horizontal, 11)
+            .frame(minWidth: 150, maxWidth: 230, minHeight: 30, maxHeight: 30)
+            .background(Color.primary.opacity(0.07), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+
+            GlassSegmentedControl(
+                selection: $filter,
+                items: GitFilter.allCases.map { key in
+                    .init(value: key, title: "\(key.title) \(groups.filter(key.matches).count)")
+                }
+            )
             Spacer(minLength: 0)
             Picker("排序", selection: $sortKey) {
                 ForEach(GitSortKey.allCases) { Text($0.title).tag($0) }
@@ -226,10 +233,11 @@ struct GitView: View {
             Button { descending.toggle() } label: {
                 Image(systemName: descending ? "arrow.down" : "arrow.up")
             }
+            .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
             .help(descending ? "降序，切换为升序" : "升序，切换为降序")
             Menu {
-                Button("全部展开") { open = Set(groups.map(\.id)) }
-                Button("全部收起") { open.removeAll() }
+                Button("全部展开") { withAnimation(SpatialMetrics.spring) { open = Set(groups.map(\.id)) } }
+                Button("全部收起") { withAnimation(SpatialMetrics.spring) { open.removeAll() } }
             } label: {
                 Image(systemName: "chevron.up.chevron.down")
             }
@@ -720,11 +728,10 @@ private struct GitPreview: View {
                     .gitCard()
                 }
                 if case .pruneWorktrees = operation {} else {
-                    Picker("删除方式", selection: $mode) {
-                        ForEach(DeletionMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 280)
+                    GlassSegmentedControl(
+                        selection: $mode,
+                        items: DeletionMode.allCases.map { .init(value: $0, title: $0.title) }
+                    )
                     if mode == .delete {
                         Label("直接删除后无法从废纸篓恢复。", systemImage: "exclamationmark.triangle")
                             .font(.callout).foregroundStyle(.orange)
@@ -739,7 +746,9 @@ private struct GitPreview: View {
             }
             HStack {
                 Spacer()
-                Button("取消") { cancel() }.keyboardShortcut(.cancelAction)
+                Button("取消") { cancel() }
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                    .keyboardShortcut(.cancelAction)
                 Button(preview?.canExecute == false ? "无法执行" : "确认执行") {
                     guard let preview, preview.canExecute, preview.operation == operation else { return }
                     model.execute(CleanupPlan(title: preview.title, items: [PlanItem(
@@ -749,7 +758,7 @@ private struct GitPreview: View {
                     )]), mode: mode)
                     cancel()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
                 .disabled(!(preview?.canExecute ?? false))
             }
         }

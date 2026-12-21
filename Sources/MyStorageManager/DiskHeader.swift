@@ -1,148 +1,89 @@
 import MSMCore
 import SwiftUI
 
-/// 磁盘页顶部极简双侧栏：中轴留白给悬浮「存储灵动岛」，左右两侧仅放路径面包屑与高频扫描/清理入口，不再占用 270px 垂直空间。
+/// 磁盘页极简顶栏：左侧展示卷名、实时可用空间与快照基准，右侧提供轻量玻璃「智能扫描」与「清理候选」按钮，不再堆叠多余横幅与伪灵动岛。
 struct DiskHeader: View {
     @Environment(AppModel.self) private var model
-    @AppStorage("showLocalAnalysisBanner") private var showLocalAnalysisBanner = true
     let tree: DiskTree?
     let period: DiskPeriod
     let width: CGFloat
 
-    private var volume: (total: Int64, free: Int64) {
-        if let s = period.to { return (s.volumeTotal, s.volumeFree) }
-        return (model.volume.total, model.volume.free)
+    private var usedRatio: Double {
+        guard model.volume.total > 0 else { return 0 }
+        return min(1, max(0, Double(model.volume.used) / Double(model.volume.total)))
     }
 
     var body: some View {
-        VStack(spacing: 10) {
+        HStack(spacing: 12) {
             HStack(spacing: 10) {
-                HStack(spacing: 7) {
-                    Image(systemName: "internaldrive.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(WorkspaceStyle.accent)
-                    Text(tree.map { $0.root == "/" ? "Macintosh HD" : PathUtil.display($0.root) } ?? "磁盘空间")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let root = tree?.root, model.isLocked(root) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(WorkspaceStyle.accent)
-                            .help(ProtectedPaths.permanentLock(root) ? "永久保护此目录，子项可单独管理" : "已保护")
-                    }
-                    Text("· \(period.title)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                }
-                .padding(.horizontal, 11)
-                .frame(height: 30)
-                .background(Color.primary.opacity(0.055), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-
-                Spacer(minLength: 310)
-
-                HStack(spacing: 7) {
-                    Button { model.scan(path: tree?.root) } label: {
-                        Label(model.isScanning ? "扫描中" : "智能扫描", systemImage: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-                    .disabled(model.isScanning || model.isCleaning || model.deletingSnapshots)
-
-                    Button {
-                        if model.config.enabledRuleCount == 0 && model.manualCleanupQueue.isEmpty {
-                            model.navigate(page: .profiles)
-                        } else {
-                            model.openCleanup(scope: tree?.root)
-                        }
-                    } label: {
-                        if model.config.enabledRuleCount == 0 && model.manualCleanupQueue.isEmpty {
-                            Label("开发类型", systemImage: "slider.horizontal.3")
-                        } else if !model.manualCleanupQueue.isEmpty {
-                            Label("待清理 (\(model.manualCleanupQueue.count))", systemImage: "paintbrush.fill")
-                        } else {
-                            Label("清理候选", systemImage: "paintbrush")
+                BrandGlassIcon(size: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(tree.map { $0.root == "/" ? "Macintosh HD" : PathUtil.display($0.root) } ?? "磁盘空间")
+                            .font(.system(size: 16, weight: .bold))
+                            .tracking(-0.3)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let root = tree?.root, model.isLocked(root) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(WorkspaceStyle.accent)
+                                .help(ProtectedPaths.permanentLock(root) ? "永久保护此目录，子项可单独管理" : "已保护")
                         }
                     }
-                    .font(.system(size: 12, weight: .semibold))
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                }
-            }
-
-            if let tree {
-                capacity(tree)
-            }
-        }
-        .lineLimit(1)
-        .padding(.top, 13)
-        .padding(.bottom, 10)
-        .padding(.horizontal, width < 820 ? 14 : 20)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 0.5)
-        }
-    }
-
-    private struct Segment: Identifiable {
-        var id: Int
-        var title: String
-        var path: String?
-        var bytes: Int64
-        var color: Color
-    }
-
-    private func capacity(_ tree: DiskTree) -> some View {
-        let top = tree.composition.prefix(width < 800 ? 2 : width < 1020 ? 3 : 5)
-        let sum = top.reduce(Int64(0)) { $0 + $1.bytes }
-        let other = max(0, volume.total - volume.free - sum)
-        let base = max(1, sum + other + volume.free)
-        var segments = top.enumerated().map { i, row in
-            Segment(id: i, title: row.name, path: row.path, bytes: row.bytes, color: DiskStyle.shades[i])
-        }
-        segments.append(Segment(id: 5, title: "其他", bytes: other, color: .blue.opacity(0.45)))
-        segments.append(Segment(id: 6, title: "可用", bytes: volume.free, color: .secondary.opacity(0.18)))
-
-        return VStack(spacing: 6) {
-            GeometryReader { geo in
-                HStack(spacing: 2) {
-                    ForEach(segments) { item in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(item.color)
-                            .frame(width: max(0, geo.size.width - CGFloat(segments.count - 1) * 2) * Double(item.bytes) / Double(base))
-                            .help(item.title + "  " + Format.bytes(item.bytes))
+                    HStack(spacing: 6) {
+                        Text("实时可用 \(Format.bytes(model.volume.free))")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(usedRatio > 0.90 ? Color.orange : WorkspaceStyle.accent)
+                        Text("/ \(Format.bytes(model.volume.total))")
+                        if let s = period.to {
+                            Text("· 快照 #\(s.id)（\(Format.relative(s.finishedAt))）· \(period.title)")
+                        }
                     }
+                    .font(.system(size: 11.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 }
-                .clipShape(Capsule())
             }
-            .frame(height: 8)
+
+            Spacer(minLength: 16)
 
             HStack(spacing: 8) {
-                ForEach(segments) { item in
-                    if item.id != 0 { Spacer(minLength: 4) }
-                    Button {
-                        if let path = item.path { model.reveal(inDisk: path) }
-                        else { model.navigate(page: .storage) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle().fill(item.color).frame(width: 7, height: 7)
-                            Text(item.title).truncationMode(.middle)
-                            Text(Format.bytes(item.bytes)).foregroundStyle(.secondary).monospacedDigit().fixedSize()
-                        }
-                        .font(.system(size: 11))
-                    }
-                    .buttonStyle(.plain)
-                    .help(item.path ?? item.title)
+                Button {
+                    model.scan(path: tree?.root)
+                } label: {
+                    Label(model.isScanning ? "扫描中…" : "智能扫描", systemImage: "arrow.triangle.2.circlepath")
                 }
+                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                .disabled(model.isScanning || model.isCleaning || model.deletingSnapshots)
+
+                Button {
+                    if model.config.enabledRuleCount == 0 && model.manualCleanupQueue.isEmpty {
+                        model.navigate(page: .profiles)
+                    } else {
+                        model.openCleanup(scope: tree?.root)
+                    }
+                } label: {
+                    if !model.manualCleanupQueue.isEmpty {
+                        Label("待清理 (\(model.manualCleanupQueue.count))", systemImage: "paintbrush.fill")
+                    } else {
+                        Label("清理候选", systemImage: "paintbrush")
+                    }
+                }
+                .buttonStyle(GlassButtonStyle(tone: model.manualCleanupQueue.isEmpty ? .accent : .amber, compact: true))
             }
+        }
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+        .padding(.horizontal, width < 820 ? 14 : 20)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
         }
     }
 }
 
-/// 底部居中悬浮的液态玻璃控制胶囊：严格区分「独立 Toggle 开关」与「互斥 Segmented 周期单选」，高级筛选收纳入玻璃弹出浮层。
+/// 底部居中悬浮的液态玻璃控制胶囊：自定义玻璃 Switch + 自定义 matchedGeometry 滑动 Segmented 胶囊（告别方形 AppKit Picker）。
 struct FloatingDiskDock: View {
     @Environment(AppModel.self) private var model
     @Bindable var state: SnapshotDiffState
@@ -179,8 +120,8 @@ struct FloatingDiskDock: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            // 搜索输入框
+        HStack(spacing: 11) {
+            // 搜索框
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11.5, weight: .medium))
@@ -197,49 +138,47 @@ struct FloatingDiskDock: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(width: 146, height: 28)
-            .background(Color.primary.opacity(0.07), in: Capsule())
+            .padding(.horizontal, 11)
+            .frame(width: 138, height: 30)
+            .background(Color.black.opacity(0.20), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
 
-            Divider().frame(height: 16).opacity(0.45)
+            Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 18)
 
-            // 独立布尔开关（原生 Toggle Switch，与下方互斥单选清晰区分）
-            Toggle("仅看变化", isOn: $state.changesOnly)
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .font(.system(size: 12, weight: .medium))
-                .fixedSize()
-                .disabled(period.from == nil && !state.changesOnly)
+            // 独立布尔开关（自定义液态玻璃 Switch，单行不折行）
+            GlassSwitchToggle(
+                title: "仅看变化",
+                isOn: $state.changesOnly,
+                disabled: period.from == nil && !state.changesOnly
+            )
 
-            Toggle("仅可清理", isOn: cleanableOnly)
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .font(.system(size: 12, weight: .medium))
-                .fixedSize()
+            GlassSwitchToggle(
+                title: "仅可清理",
+                isOn: cleanableOnly
+            )
 
-            Divider().frame(height: 16).opacity(0.45)
+            Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 18)
 
-            // 互斥单选分段控制器（原生 macOS Segmented Picker，自带物理滑动滑块）
-            Picker("对比周期", selection: quickBaseline) {
-                Text("较上次").tag(BaselineChoice.previous)
-                Text("近 7 天").tag(BaselineChoice.day7)
-                Text("近 30 天").tag(BaselineChoice.day30)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 178)
-            .disabled(sessions.count < 2)
+            // 互斥单选胶囊分段控制器（物理弹簧滑块，无硬直角蓝色块）
+            GlassSegmentedControl(
+                selection: quickBaseline,
+                items: [
+                    .init(value: .previous, title: "较上次"),
+                    .init(value: .day7, title: "近 7 天"),
+                    .init(value: .day30, title: "近 30 天")
+                ],
+                disabled: sessions.count < 2
+            )
 
-            // 高级筛选与快照工具弹出浮层
+            // 高级筛选弹出浮层
             Button {
                 showAdvancedFilters.toggle()
             } label: {
                 Image(systemName: model.diskFilter.isActive || state.comparing ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(model.diskFilter.isActive || state.comparing ? WorkspaceStyle.accent : .primary)
                     .frame(width: 28, height: 28)
-                    .background(Color.primary.opacity(0.06), in: Circle())
+                    .background(Color.primary.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
             .help("大小阈值、增量筛选、展开全部与自定义快照对比")
@@ -253,15 +192,15 @@ struct FloatingDiskDock: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 26, height: 26)
-                        .background(Color.primary.opacity(0.06), in: Circle())
+                        .background(Color.primary.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help("重置筛选")
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .glassCapsule(material: .thickMaterial, elevated: true)
+        .glassCapsule(material: .regularMaterial, elevated: true)
     }
 
     private var advancedPopover: some View {
@@ -359,7 +298,6 @@ struct FloatingDiskDock: View {
     }
 }
 
-/// 拖动时只更新读数，松开后再过滤整棵树。
 private struct DiskSizeSlider: View {
     @Binding var value: DiskSizeFilter
     @State private var preview: Double?

@@ -63,20 +63,30 @@ struct InspectorView: View {
             if let row = focusRow, !period.historical, !row.removed {
                 Divider().opacity(0.45)
                 HStack(spacing: 8) {
+                    if model.canQueueForCleanup(row) {
+                        let queued = model.isQueuedForCleanup(row.path)
+                        Button {
+                            if queued { model.removeFromCleanupQueue([row.path]) }
+                            else { model.addToCleanupQueue([row]) }
+                        } label: {
+                            Label(queued ? "移出待清理" : "加入待清理", systemImage: queued ? "minus.circle" : "plus.circle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(GlassButtonStyle(tone: queued ? .subtle : .amber, compact: true))
+                    }
                     Button {
                         model.reveal(row.path)
                     } label: {
-                        Label("Finder 显示", systemImage: "folder")
-                            .frame(maxWidth: .infinity)
+                        Label("Finder", systemImage: "folder")
                     }
-                    .controlSize(.small)
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                     Button {
                         model.copy(row.path)
                     } label: {
-                        Label("复制路径", systemImage: "doc.on.doc")
-                            .frame(maxWidth: .infinity)
+                        Image(systemName: "doc.on.doc")
                     }
-                    .controlSize(.small)
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                    .help("复制路径")
                 }
                 .padding(12)
             }
@@ -155,7 +165,7 @@ struct InspectorView: View {
                         if allQueued { model.removeFromCleanupQueue(eligible.map(\.path)) }
                         else { model.addToCleanupQueue(eligible) }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
                 }
                 Button("AI 分析 \(rows.count) 项") { rows.forEach { model.analyze(path: $0.path) } }
                 if eligible.count == rows.count {
@@ -207,13 +217,41 @@ struct InspectorView: View {
         }.padding(.top, 6)
         Text(row.path).font(.system(size: 11)).foregroundStyle(.secondary)
             .lineLimit(2).truncationMode(.middle).textSelection(.enabled).help(row.path)
-        HStack(spacing: 5) {
-            Text(row.isSkipped ? "—" : Format.bytes(row.bytes)).fontWeight(.semibold)
-            Spacer(minLength: 0)
-            Text(period.title).foregroundStyle(.secondary).font(.caption)
-            DiskDelta(row: row)
-        }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).padding(.vertical, 5)
-        Divider()
+
+        // 双列等宽数值玻璃卡片（对齐原型：当前占用 | 周期增量）
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("当前占用")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(row.isSkipped ? "—" : Format.bytes(row.bytes))
+                    .font(.system(size: 17, weight: .bold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: SpatialMetrics.innerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SpatialMetrics.innerRadius, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(period.title)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                DiskDelta(row: row)
+                    .font(.system(size: 14, weight: .bold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: SpatialMetrics.innerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SpatialMetrics.innerRadius, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+        }
+        .padding(.vertical, 2)
+
         HStack {
             Text(period.from == nil ? "本次新增 —" : "本次新增 " + (totalAdded > 0 ? DiskPeriod.signed(totalAdded) : "0 B"))
             Spacer()
@@ -359,7 +397,7 @@ struct InspectorView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
                             Button("AI 分析") { model.analyze(path: path) }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
                             if model.canQueueForCleanup(row) {
                                 let queued = model.isQueuedForCleanup(path)
                                 Button(queued ? "移出待清理" : "加入待清理") {
@@ -400,19 +438,19 @@ struct InspectorView: View {
             Button(repo.worktree.isMain ? "在 Git 页处理…" : "在 Git 页移除…") {
                 model.focusGit(worktree: repo.worktree.path)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
         } else if let folder {
             Button(folder.allowWhole && folder.partialPaths.isEmpty
                    ? "清理这个文件夹（\(Format.bytes(folder.wholeBytes))）…"
                    : "清理其中的 \(Format.bytes(model.defaultBytes(of: folder)))…") {
                 model.openCleanup(scope: folder.path)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
         } else if !inside.isEmpty {
             Button("清理其中的 \(Format.bytes(inside.reduce(0) { $0 + model.defaultBytes(of: $1) }))…") {
                 model.openCleanup(scope: path)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
         } else if let ai, ai.reply.verdict == .delete {
             Button("按 AI 建议删除…") {
                 pendingPlan = CleanupPlan(title: "按 AI 建议清理", items: [PlanItem(
@@ -420,10 +458,10 @@ struct InspectorView: View {
                     estimatedBytes: row.bytes, risk: .review, reason: "AI 分析：" + ai.reply.summary, alwaysDelete: false
                 )])
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
         } else if ai == nil, !isRepoRoot {
             Button("AI 分析") { model.analyze(path: path) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
         }
     }
 

@@ -42,14 +42,17 @@ struct AgentSettingsView: View {
                             Text(kind.title).font(.title2.bold())
                             Spacer()
                             Button("恢复预设") { load(preset(kind, draft.backend, draft.api)) }
+                                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                             Button(changed ? "保存并使用" : "使用中", action: save)
-                                .buttonStyle(.borderedProminent).disabled(!changed)
+                                .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
+                                .disabled(!changed)
                         }
-                        Divider()
+                        Divider().opacity(0.45)
                         line("接入方式") {
-                            Picker("", selection: Binding(get: { draft.backend }, set: { choose(preset(kind, $0)) })) {
-                                ForEach(kind.backends, id: \.self) { Text($0.title).tag($0) }
-                            }.labelsHidden().pickerStyle(.segmented)
+                            GlassSegmentedControl(
+                                selection: Binding(get: { draft.backend }, set: { choose(preset(kind, $0)) }),
+                                items: kind.backends.map { .init(value: $0, title: $0.title) }
+                            )
                         }
                         if api { apiFields } else { localFields }
                         Divider()

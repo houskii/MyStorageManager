@@ -616,6 +616,17 @@ struct DiskView: View {
                 .animation(SpatialMetrics.spring, value: showFloatingInspector)
             }
 
+            // 底部柔和渐进遮罩，避免滚动文字直接撞在悬浮胶囊背后
+            LinearGradient(
+                colors: [Color.clear, Color.black.opacity(0.28)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 72)
+            .allowsHitTesting(false)
+            .padding(.trailing, showFloatingInspector ? panel + 12 : 0)
+            .zIndex(15)
+
             // 底部居中悬浮液态玻璃筛选胶囊（L2.5）
             FloatingDiskDock(
                 state: state,

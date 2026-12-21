@@ -13,7 +13,7 @@ enum DiskStyle {
         default: name.hasPrefix(".") ? .secondary : .blue
         }
     }
-    static func ink(_ delta: Int64) -> Color { delta < 0 ? .blue : .orange }
+    static func ink(_ delta: Int64) -> Color { delta < 0 ? WorkspaceStyle.accent : .orange }
 }
 
 struct DiskColumns: Equatable {
@@ -146,7 +146,7 @@ struct DiskRowContent: View, Equatable {
                         path.addLine(to: CGPoint(x: x + layout.indent / 2, y: size.height / 2))
                     }
                 }
-                context.stroke(path, with: .color(.secondary.opacity(0.34)), lineWidth: 1)
+                context.stroke(path, with: .color(.secondary.opacity(0.14)), lineWidth: 1)
             }.frame(width: CGFloat(depth) * layout.indent + 15)
                 .overlay(alignment: .trailing) {
                     if line.branch {
@@ -172,8 +172,10 @@ struct DiskRowContent: View, Equatable {
                 .lineLimit(1).truncationMode(.middle).layoutPriority(1)
             if let git {
                 Label(git, systemImage: "arrow.triangle.branch")
-                    .font(.system(size: 10, weight: .medium)).lineLimit(1)
-                    .foregroundStyle(.indigo).padding(3).background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
+                    .font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
+                    .foregroundStyle(WorkspaceStyle.indigo)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(WorkspaceStyle.indigo.opacity(0.16), in: Capsule())
                     .help(git)
             }
             if queued {

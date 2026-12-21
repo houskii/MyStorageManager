@@ -22,7 +22,7 @@ struct ProfilesView: View {
             WorkspaceHeader(.profiles) {
                 Text("启用 \(count) 条 · 不会自动清理").font(.callout).foregroundStyle(.secondary)
                 Button("保存规则", action: save)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
                     .disabled(busy || model.reader == nil)
             }
             GeometryReader { proxy in
@@ -109,8 +109,8 @@ struct ProfilesView: View {
                 Text(profile.caption).foregroundStyle(.secondary).font(.caption).lineLimit(1).minimumScaleFactor(0.85)
             }
             .padding(14).frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-            .background(selected ? accent.opacity(0.08) : WorkspaceStyle.paper, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(accent.opacity(selected ? 0.7 : 0.15)))
+            .glassSurface(cornerRadius: SpatialMetrics.cardRadius, material: .regularMaterial)
+            .overlay(RoundedRectangle(cornerRadius: SpatialMetrics.cardRadius, style: .continuous).strokeBorder(accent.opacity(selected ? 0.72 : 0), lineWidth: 1.2))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

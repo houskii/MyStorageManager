@@ -19,13 +19,11 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("设置", selection: $tab) {
-                ForEach(SettingsTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 344)
-            .padding(.vertical, 14)
+            GlassSegmentedControl(
+                selection: $tab,
+                items: SettingsTab.allCases.map { .init(value: $0, title: $0.rawValue) }
+            )
+            .padding(.vertical, 12)
 
             switch tab {
             case .general: general
@@ -99,6 +97,7 @@ struct SettingsView: View {
                 UpdateSettings()
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .task(id: model.settingsFocus) {
                 guard model.settingsFocus == .permission else { return }
                 await Task.yield()
@@ -176,6 +175,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
     private func threshold(_ title: String, hint: String, key: WritableKeyPath<AppConfig, Int64>,

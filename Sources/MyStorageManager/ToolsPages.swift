@@ -82,12 +82,16 @@ struct CLIPage: View {
         VStack(spacing: 0) {
             WorkspaceHeader(.cli) {
                 Button("复制帮助命令") { copy(["--help"], command: query.rawValue) }
-                Button("查询快照") { run() }.buttonStyle(.borderedProminent).disabled(busy)
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                Button("查询快照") { run() }
+                    .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
+                    .disabled(busy)
             }
-            VStack(alignment: .leading, spacing: 16) {
-                Picker("", selection: $query) {
-                    ForEach(Query.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().controlSize(.large)
+            VStack(alignment: .leading, spacing: 14) {
+                GlassSegmentedControl(
+                    selection: $query,
+                    items: Query.allCases.map { .init(value: $0, title: $0.title) }
+                )
                 .onChange(of: query) { _, _ in
                     sort = ""; top = ""; to = ""; from = ""; all = false; asc = false
                     lastQuery = []; copied = ""; output = ""
@@ -98,10 +102,12 @@ struct CLIPage: View {
                     Spacer()
                     Text(copied).font(.callout).foregroundStyle(.secondary)
                     Button("复制") { copy(args) }
+                        .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                 }
                 Text(verbatim: Self.display(args)).font(.body.monospaced()).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                    .background(Color(red: 0.12, green: 0.13, blue: 0.22), in: RoundedRectangle(cornerRadius: 9))
+                    .background(Color(red: 0.08, green: 0.09, blue: 0.14).opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
                     .textSelection(.enabled)
                 HStack {
                     Text("本地结果").font(.headline)
@@ -112,7 +118,9 @@ struct CLIPage: View {
                 ScrollView {
                     Text(verbatim: lastQuery == args ? String(output.prefix(100_000)) + (output.count > 100_000 ? "\n…界面仅预览前 10 万字符" : "") : "点击「查询快照」读取本地数据，不会触发扫描或调用模型。")
                         .font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(WorkspaceStyle.paper, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .glassSurface(cornerRadius: SpatialMetrics.cardRadius, material: .regularMaterial)
             }.padding(22)
         }.onAppear { if lastQuery.isEmpty { run() } }
     }
@@ -192,6 +200,7 @@ struct WatchPage: View {
         VStack(spacing: 0) {
             WorkspaceHeader(.watch) {
                 Button("前往磁盘") { model.navigate(page: .disk) }
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
             }
             Label("星标方便回看占用和定位，巡检会优先查看。关注不会触发清理或加锁。", systemImage: "star")
                 .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
@@ -199,17 +208,33 @@ struct WatchPage: View {
             if model.watched.isEmpty {
                 ContentUnavailableView("还没有关注的路径", systemImage: "star", description: Text("选中磁盘页的文件或文件夹，点右侧星标。"))
             } else {
-                List(model.watched, id: \.self) { path in
-                    HStack {
-                        Image(systemName: "star.fill").foregroundStyle(WorkspaceStyle.accent)
-                        Text(verbatim: PathUtil.display(path)).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        if let node = try? model.reader?.node(path: path), !node.nodeFlags.contains(.skipped) {
-                            Text(Format.bytes(node.totalBytes)).monospacedDigit()
+                ScrollView {
+                    AppleGroupedSection(title: "已关注路径 · \(model.watched.count) 项") {
+                        ForEach(Array(model.watched.enumerated()), id: \.element) { idx, path in
+                            if idx > 0 { Divider().padding(.leading, 54).opacity(0.45) }
+                            HStack(spacing: 11) {
+                                AppleIconBadge(symbol: "star.fill", colors: [.orange, .yellow], size: 26)
+                                Text(verbatim: PathUtil.display(path))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                if let node = try? model.reader?.node(path: path), !node.nodeFlags.contains(.skipped) {
+                                    Text(Format.bytes(node.totalBytes))
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Button("定位") { model.reveal(inDisk: path) }
+                                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                                Button("取消关注") { model.toggleWatch(path) }
+                                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
                         }
-                        Button("定位") { model.reveal(inDisk: path) }
-                        Button("取消关注") { model.toggleWatch(path) }
-                    }.buttonStyle(.bordered).padding(.vertical, 6)
+                    }
+                    .padding(22)
                 }
             }
         }

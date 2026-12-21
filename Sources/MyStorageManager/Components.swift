@@ -55,7 +55,7 @@ struct EmptyState: View {
                 .frame(maxWidth: 460)
             if let action {
                 Button(action.title, action: action.run)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(GlassButtonStyle(tone: .accent))
                     .padding(.top, 4)
             }
         }

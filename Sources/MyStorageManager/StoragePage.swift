@@ -14,7 +14,9 @@ struct StoragePage: View {
         VStack(spacing: 0) {
             WorkspaceHeader(.storage) {
                 Button("命令行对比") { model.navigate(page: .cli) }
-                Button("返回磁盘") { model.navigate(page: .disk) }.buttonStyle(.borderedProminent)
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                Button("返回磁盘") { model.navigate(page: .disk) }
+                    .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
             }
             ScrollView {
                 HStack(alignment: .top, spacing: 18) {
@@ -105,8 +107,10 @@ struct StoragePage: View {
             Text(model.config.patrol.scheduleLabel)
             Spacer()
             Button("配置") { model.navigate(page: .patrol) }
+                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
             Button(pending == nil ? "智能扫描" : "继续校准") { model.scan() }
-                .disabled(busy).buttonStyle(.borderedProminent)
+                .disabled(busy)
+                .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
         }
     }
 }

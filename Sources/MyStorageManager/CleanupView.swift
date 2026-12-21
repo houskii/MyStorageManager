@@ -92,19 +92,26 @@ struct CleanupView: View {
         let total = chosen.reduce(Int64(0)) { $0 + ($1.whole ? $1.folder.wholeBytes : $1.folder.partialBytes) }
         return VStack(spacing: 0) {
             WorkspaceHeader(.cleanup) {
-                Button("取消", action: back).keyboardShortcut(.cancelAction)
+                Button("取消", action: back)
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                    .keyboardShortcut(.cancelAction)
                 if aiTask != nil {
                     ProgressView().controlSize(.small)
                     Button("停止筛选") { reset() }
+                        .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                 } else {
                     if !chosen.contains(where: { model.customRule(for: $0.folder.path)?.cleanupInstruction != nil }) {
                         Button("手动预览") {
                             confirmPlan = model.engine?.rules.plan(folders: chosen, title: "清理 \(PathUtil.display(scope))")
-                        }.disabled(chosen.isEmpty || busy)
+                        }
+                        .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                        .disabled(chosen.isEmpty || busy)
                     }
                     Button("AI 按规则清理") {
                         if let plan = model.engine?.rules.plan(folders: chosen, title: "AI 规则清理") { prepare(plan) }
-                    }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty || busy)
+                    }
+                    .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
+                    .disabled(chosen.isEmpty || busy)
                 }
             }
             ScrollView {
@@ -133,13 +140,13 @@ struct CleanupView: View {
                                 Text(Format.bytes(model.manualCleanupTotalBytes))
                                     .font(.headline).monospacedDigit().foregroundStyle(.secondary)
                                 Spacer()
-                                Button("清空") { model.clearCleanupQueue() }.controlSize(.small)
+                                Button("清空") { model.clearCleanupQueue() }
+                                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                                 Button("一键清理这 \(model.manualCleanupQueue.count) 项…") {
                                     let plan = model.manualCleanupPlan()
                                     if !plan.items.isEmpty { manualSheetPlan = plan }
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
                                 .disabled(busy)
                             }
                             ForEach(model.manualCleanupQueue) { item in
@@ -334,23 +341,22 @@ private struct ConfirmFooter: View {
             } else if command {
                 Text("由工具直接执行，无法从废纸篓恢复").foregroundStyle(.orange)
             } else {
-                Picker("删除方式", selection: $mode) {
-                    ForEach(DeletionMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 230)
+                GlassSegmentedControl(
+                    selection: $mode,
+                    items: DeletionMode.allCases.map { .init(value: $0, title: $0.title) }
+                )
                 Text(mode == .trash ? "移入废纸篓不会立即释放空间" : "直接删除不可恢复")
                     .font(.caption)
                     .foregroundStyle(mode == .trash ? Color.orange : Color.red)
             }
             Spacer()
             Button("返回候选", action: cancel)
+                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                 .keyboardShortcut(.cancelAction)
             Button(validating ? "正在核对…" : (command ? "确认执行" : "确认清理")) {
                 onConfirm(command || (lockedModes && deletes) ? .delete : mode)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
             .disabled(validating)
         }
         .padding(.horizontal, 18)

@@ -11,8 +11,11 @@ struct AgentPage: View {
                     model.navigate(page: .settings)
                     model.settingsFocus = .ai
                 }
+                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                 Button("编辑偏好") { model.navigate(page: .patrol) }
-                Button("选择开发类型") { model.navigate(page: .profiles) }.buttonStyle(.borderedProminent)
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                Button("选择开发类型") { model.navigate(page: .profiles) }
+                    .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
             }
             ScrollView {
                 if let advice = model.advice {
@@ -31,8 +34,7 @@ struct AgentPage: View {
                                 Button(model.patrolBusy ? "分析中…" : "发送摘要给 " + model.config.ai.backendTitle) {
                                     model.askAgent()
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
                                 .disabled(model.patrolBusy)
                             }
                             Text(advice.summary)
@@ -178,6 +180,7 @@ struct PatrolEditor: View {
             WorkspaceHeader(.patrol) {
                 Text("更改自动保存").font(.callout).foregroundStyle(.secondary)
                 Button("查看整盘分析") { model.navigate(page: .agent) }
+                    .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
             }
             ScrollView {
                 HStack(alignment: .top, spacing: 18) {

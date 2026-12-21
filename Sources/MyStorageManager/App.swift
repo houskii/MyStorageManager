@@ -169,6 +169,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private struct WindowBackdropView: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack {
+            BehindWindowGlass(material: .underWindowBackground, blendingMode: .behindWindow, state: .active)
+            WorkspaceStyle.smokedGlassFill(for: scheme, opacity: scheme == .dark ? 0.62 : 0.46)
+            LinearGradient(
+                colors: [
+                    WorkspaceStyle.accent.opacity(scheme == .dark ? 0.08 : 0.04),
+                    WorkspaceStyle.indigo.opacity(scheme == .dark ? 0.07 : 0.03),
+                    Color.clear
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+    }
+}
+
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
@@ -202,15 +222,20 @@ struct RootView: View {
 
                     // 顶部中置悬浮「存储灵动岛」（L3）：零布局位移承接扫描、AI、清理进度与双活待清理卫星徽标。
                     StorageDynamicIsland()
-                        .padding(.top, 10)
+                        .padding(.top, 11)
                         .zIndex(40)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: SpatialMetrics.panelRadius, style: .continuous))
-                .glassSurface(cornerRadius: SpatialMetrics.panelRadius, material: .thinMaterial)
+                .glassSurface(cornerRadius: SpatialMetrics.panelRadius, material: .ultraThinMaterial, tintOpacity: 0.025)
             }
         }
         .padding(SpatialMetrics.windowInset)
-        .background(.ultraThinMaterial)
+        .ignoresSafeArea(.container, edges: .top)
+        .background {
+            WindowBackdropView()
+                .ignoresSafeArea()
+        }
+        .background(LiquidWindowConfigurator())
         .tint(WorkspaceStyle.accent)
         .modifier(LockPrompt())
         .sheet(isPresented: Binding(
@@ -256,7 +281,10 @@ struct RootView: View {
         case .patrol: PatrolEditor(preferences: model.config.patrol)
         case .settings:
             VStack(spacing: 0) {
-                WorkspaceHeader(.settings) { Button("扫描与快照") { model.navigate(page: .storage) } }
+                WorkspaceHeader(.settings) {
+                    Button("扫描与快照") { model.navigate(page: .storage) }
+                        .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                }
                 SettingsView()
             }
         }

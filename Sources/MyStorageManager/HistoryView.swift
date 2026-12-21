@@ -45,6 +45,7 @@ struct HistoryView: View {
                         model.diffState.comparing = true
                         model.navigate(page: .disk)
                     }
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                     Button("查看最近清理") {
                         guard let latest, let index = model.runs.firstIndex(of: latest) else { return }
                         runLimit = max(runLimit, index + 1)
@@ -54,7 +55,7 @@ struct HistoryView: View {
                             withAnimation { proxy.scrollTo(latest.id, anchor: .top) }
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
                     .disabled(latest == nil)
                 }
                 GeometryReader { geometry in

@@ -65,11 +65,10 @@ struct PlanConfirmSheet: View {
             }
             .frame(minHeight: 220)
             HStack {
-                Picker("删除方式", selection: $mode) {
-                    ForEach(DeletionMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 260)
+                GlassSegmentedControl(
+                    selection: $mode,
+                    items: DeletionMode.allCases.map { .init(value: $0, title: $0.title) }
+                )
                 if mode == .trash {
                     Text("移入废纸篓不会立即释放空间").font(.caption).foregroundStyle(.orange)
                 } else {
@@ -78,12 +77,14 @@ struct PlanConfirmSheet: View {
             }
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                    .keyboardShortcut(.cancelAction)
                 Button(model.isCleaning ? "加入清理队列" : "确认清理") {
                     model.execute(plan, mode: mode)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
                 .keyboardShortcut(.defaultAction)
             }
         }

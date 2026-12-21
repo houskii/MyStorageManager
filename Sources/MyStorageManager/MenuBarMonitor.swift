@@ -3,20 +3,14 @@ import MSMCore
 import ServiceManagement
 import SwiftUI
 
-/// macOS 顶部状态栏 Icon：实时展示可用空间、扫描 / AI / 清理状态及待清理徽标。
+/// macOS 顶部状态栏 Icon：采用与底部 Dock 一致的环形占比图标（毛玻璃透明底板）+ 实时可用空间数字。
 struct MenuBarLabelView: View {
     @Environment(AppModel.self) private var model
 
+    private static let cachedIcon: NSImage = BrandIconRenderer.menuBarImage(pointSize: 18, includeGlassPlate: true)
+
     private var showFreeText: Bool {
         UserDefaults.standard.object(forKey: "showMenuBarFreeSpace") as? Bool ?? true
-    }
-
-    private var symbolName: String {
-        if model.isCleaning { return "trash.circle.fill" }
-        if model.isScanning { return "arrow.triangle.2.circlepath.circle.fill" }
-        if !model.aiRunning.isEmpty || model.patrolBusy { return "sparkles" }
-        if !model.manualCleanupQueue.isEmpty { return "internaldrive.fill" }
-        return "internaldrive"
     }
 
     private var statusText: String? {
@@ -34,9 +28,9 @@ struct MenuBarLabelView: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: symbolName)
-                .symbolRenderingMode(.hierarchical)
+        HStack(spacing: 5) {
+            Image(nsImage: Self.cachedIcon)
+                .renderingMode(.original)
             if let statusText {
                 Text(statusText)
                     .font(.system(size: 12, weight: .medium))
@@ -46,9 +40,10 @@ struct MenuBarLabelView: View {
     }
 }
 
-/// 状态栏下拉的液态玻璃控制中枢（取代重型窗内弹窗，主窗口关闭后依然随时可用）。
+/// 状态栏下拉液态玻璃控制中枢：与原型完全一致的通透分层、毛玻璃 Dock 同款图标、快照与实时空间差额提示、以及全套液态玻璃胶囊按钮。
 struct MenuBarHubView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.openWindow) private var openWindow
     @State private var topFolders: [TopItem] = []
 
@@ -69,8 +64,15 @@ struct MenuBarHubView: View {
         return min(1, max(0, Double(model.volume.used) / Double(model.volume.total)))
     }
 
+    /// 实时可用空间相对最新快照可用空间的漂移（例如快照是 9 小时前 93.7 GB，现在实时 56.6 GB → -37.1 GB）。
+    private var liveDriftFromSnapshot: Int64? {
+        guard let latest = model.latestSession else { return nil }
+        let delta = model.volume.free - latest.volumeFree
+        return abs(delta) >= 500_000_000 ? delta : nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             headerSection
             liveActivityBanner
             capacityCard
@@ -81,8 +83,13 @@ struct MenuBarHubView: View {
             footerActions
         }
         .padding(14)
-        .frame(width: 376)
-        .background(.ultraThinMaterial)
+        .frame(width: 384)
+        .background {
+            ZStack {
+                BehindWindowGlass(material: .underWindowBackground, blendingMode: .behindWindow, state: .active)
+                WorkspaceStyle.smokedGlassFill(for: scheme, opacity: scheme == .dark ? 0.78 : 0.72)
+            }
+        }
         .task(id: "\(model.snapshotRevision)-\(model.latestSession?.id ?? 0)") {
             await loadTopFolders()
         }
@@ -93,16 +100,17 @@ struct MenuBarHubView: View {
 
     private var headerSection: some View {
         HStack(spacing: 10) {
-            AppleIconBadge(symbol: "internaldrive.fill", colors: [WorkspaceStyle.accent, WorkspaceStyle.indigo], size: 32)
+            BrandGlassIcon(size: 34)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(model.primaryRoot == "/" ? "Macintosh HD" : PathUtil.display(model.primaryRoot ?? "/"))
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 13.5, weight: .bold))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Circle()
                         .fill(model.keepRunningInMenuBar ? Color.green : Color.secondary)
                         .frame(width: 6, height: 6)
+                        .shadow(color: model.keepRunningInMenuBar ? Color.green.opacity(0.8) : .clear, radius: 4)
                 }
                 Text(subtitleText)
                     .font(.system(size: 11))
@@ -112,10 +120,10 @@ struct MenuBarHubView: View {
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 1) {
                 Text(Format.bytes(model.volume.free))
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 15.5, weight: .bold))
                     .monospacedDigit()
-                    .foregroundStyle(usedRatio > 0.92 ? Color.orange : WorkspaceStyle.accent)
-                Text("可用 / \(Format.bytes(model.volume.total))")
+                    .foregroundStyle(usedRatio > 0.90 ? Color.orange : Color.cyan)
+                Text("实时可用 / \(Format.bytes(model.volume.total))")
                     .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -127,7 +135,7 @@ struct MenuBarHubView: View {
         if model.isScanning { return model.scanProgress?.phase ?? "正在增量扫描…" }
         if model.isCleaning { return model.cleanupProgress?.phase ?? "正在安全清理…" }
         if let latest = model.latestSession {
-            return "快照 #\(latest.id) · \(Format.relative(latest.finishedAt)) · \(model.config.patrol.scheduleLabel)"
+            return "后台驻留 · 快照 #\(latest.id)（\(Format.relative(latest.finishedAt))）"
         }
         return model.config.patrol.scheduleLabel
     }
@@ -156,25 +164,24 @@ struct MenuBarHubView: View {
                         .truncationMode(.middle)
                 }
             }
-            .padding(10)
-            .background(WorkspaceStyle.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(11)
+            .background(WorkspaceStyle.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(WorkspaceStyle.accent.opacity(0.28), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(WorkspaceStyle.accent.opacity(0.32), lineWidth: 0.6)
             )
         } else if let result = model.completedCleanup {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("已移除 \(Format.bytes(result.run.removedBytes))")
+                Text("已安全移除 \(Format.bytes(result.run.removedBytes))")
                     .font(.system(size: 12, weight: .semibold))
                     .monospacedDigit()
                 Spacer()
                 Button("知道了") { model.dismissStatus() }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
+                    .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
             }
             .padding(10)
-            .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
     }
 
@@ -185,9 +192,7 @@ struct MenuBarHubView: View {
             }
             return "正在执行安全清理…"
         }
-        if model.isScanning {
-            return "刷新 \(PathUtil.display(model.scanPath))"
-        }
+        if model.isScanning { return "刷新 \(PathUtil.display(model.scanPath))" }
         return "常驻 AI 正在分析 \(model.aiRunning.count) 项…"
     }
 
@@ -198,11 +203,11 @@ struct MenuBarHubView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("空间分布")
+                Text("整盘空间分布")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("已用 \(Int(usedRatio * 100))%")
+                Text("已用 \(Int(usedRatio * 100))% · \(Format.bytes(model.volume.used))")
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(usedRatio > 0.9 ? Color.orange : Color.secondary)
@@ -217,18 +222,33 @@ struct MenuBarHubView: View {
                     }
                     if other > 0 {
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.secondary.opacity(0.35))
+                            .fill(Color.cyan.opacity(0.30))
                             .frame(width: max(2, geo.size.width * CGFloat(other) / CGFloat(total)))
                     }
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.primary.opacity(0.08))
+                        .fill(Color.primary.opacity(0.10))
                 }
                 .clipShape(Capsule())
             }
             .frame(height: 8)
 
+            if let drift = liveDriftFromSnapshot, let latest = model.latestSession {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock.badge.exclamationmark")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                    Text("较快照 #\(latest.id)（当时可用 \(Format.bytes(latest.volumeFree))）实时变化 \(Format.delta(drift))")
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.top, 1)
+            }
+
             if !topFolders.isEmpty {
-                VStack(spacing: 4) {
+                VStack(spacing: 3) {
                     ForEach(topFolders.prefix(4)) { item in
                         Button {
                             openMainAndReveal(path: item.path)
@@ -236,19 +256,20 @@ struct MenuBarHubView: View {
                             HStack(spacing: 7) {
                                 Circle().fill(item.color).frame(width: 7, height: 7)
                                 Text(item.name)
-                                    .font(.system(size: 11.5))
+                                    .font(.system(size: 12))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Spacer()
                                 Text(Format.bytes(item.bytes))
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(.system(size: 12, weight: .medium))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
+                                    .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(.tertiary)
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 4)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -257,10 +278,10 @@ struct MenuBarHubView: View {
             }
         }
         .padding(12)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.primary.opacity(scheme == .dark ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(WorkspaceStyle.specularRim(for: scheme), lineWidth: 0.6)
         )
     }
 
@@ -273,27 +294,34 @@ struct MenuBarHubView: View {
                     Image(systemName: "sparkles")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(WorkspaceStyle.indigo)
-                    Text("本地增长归因")
+                    Text("本地增长归因（基于最新快照）")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(WorkspaceStyle.indigo)
                     Spacer()
-                    Image(systemName: "arrow.right")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
                 Text(summary)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.primary.opacity(0.86))
+                    .foregroundStyle(.primary.opacity(0.84))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
             }
-            .padding(11)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(WorkspaceStyle.indigo.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(
+                LinearGradient(
+                    colors: [WorkspaceStyle.indigo.opacity(0.14), WorkspaceStyle.accent.opacity(0.06)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(WorkspaceStyle.indigo.opacity(0.24), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(WorkspaceStyle.indigo.opacity(0.28), lineWidth: 0.6)
             )
             .contentShape(Rectangle())
         }
@@ -307,43 +335,49 @@ struct MenuBarHubView: View {
 
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(queuedCount > 0 ? "待清理清单 · \(queuedCount) 项" : "规则可清理估算")
+                Text(queuedCount > 0 ? "待清理清单 · \(queuedCount) 项" : (model.config.enabledRuleCount == 0 ? "规则未启用" : "规则可清理估算"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(queuedCount > 0 ? Color.orange : Color.secondary)
-                Text(Format.bytes(queuedCount > 0 ? queuedBytes : ruleBytes))
-                    .font(.system(size: 16, weight: .bold))
-                    .monospacedDigit()
+                if queuedCount == 0 && model.config.enabledRuleCount == 0 {
+                    Text("按开发类型启用")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                } else {
+                    Text(Format.bytes(queuedCount > 0 ? queuedBytes : ruleBytes))
+                        .font(.system(size: 16.5, weight: .bold))
+                        .monospacedDigit()
+                }
             }
-            Spacer()
+            Spacer(minLength: 4)
             Button {
                 model.scan()
             } label: {
                 Label("增量扫描", systemImage: "bolt.fill")
-                    .font(.system(size: 11.5, weight: .medium))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
             .disabled(busy)
 
             Button {
-                openMainWorkspace(page: .cleanup)
+                if queuedCount == 0 && model.config.enabledRuleCount == 0 {
+                    openMainWorkspace(page: .profiles)
+                } else {
+                    openMainWorkspace(page: .cleanup)
+                }
             } label: {
-                Text(queuedCount > 0 ? "去清理" : "候选")
-                    .font(.system(size: 11.5, weight: .semibold))
+                Text(queuedCount > 0 ? "去清理" : (model.config.enabledRuleCount == 0 ? "去配置" : "候选"))
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
         }
         .padding(12)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.primary.opacity(scheme == .dark ? 0.06 : 0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(WorkspaceStyle.specularRim(for: scheme), lineWidth: 0.6)
         )
     }
 
     private var footerActions: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 9) {
             HStack(spacing: 8) {
                 Button {
                     openMainWorkspace(page: model.page)
@@ -351,35 +385,30 @@ struct MenuBarHubView: View {
                     Label("打开主工作台", systemImage: "macwindow")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                .buttonStyle(GlassButtonStyle(tone: .accent))
 
                 Button {
                     openMainWorkspace(page: .settings)
                 } label: {
                     Image(systemName: "gearshape")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
+                .buttonStyle(GlassButtonStyle(tone: .subtle))
                 .help("设置与后台服务")
             }
 
             HStack {
                 Label(
-                    model.keepRunningInMenuBar ? "关闭窗口后后台驻留" : "关闭窗口即退出",
+                    model.keepRunningInMenuBar ? "点红灯后保持后台驻留" : "关闭窗口即退出",
                     systemImage: model.keepRunningInMenuBar ? "checkmark.circle.fill" : "pause.circle"
                 )
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 Spacer()
-                Button("完全退出") {
+                Button("退出 ⌘Q") {
                     NSApp.terminate(nil)
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.red)
+                .buttonStyle(GlassButtonStyle(tone: .destructive, compact: true))
             }
-            .padding(.horizontal, 2)
         }
     }
 
@@ -413,13 +442,7 @@ struct MenuBarHubView: View {
                 .prefix(5)
             return children.enumerated().map { idx, node in
                 let fullPath = PathUtil.join(root, node.name)
-                return TopItem(
-                    id: fullPath,
-                    name: node.name,
-                    path: fullPath,
-                    bytes: node.totalBytes,
-                    color: colors[idx % colors.count]
-                )
+                return TopItem(id: fullPath, name: node.name, path: fullPath, bytes: node.totalBytes, color: colors[idx % colors.count])
             }
         }.value
         if !Task.isCancelled {
