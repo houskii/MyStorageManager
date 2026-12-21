@@ -1,7 +1,7 @@
 import MSMCore
 import SwiftUI
 
-/// 磁盘页极简顶栏：左侧展示卷名、实时可用空间与快照基准，右侧提供轻量玻璃「智能扫描」与「清理候选」按钮，不再堆叠多余横幅与伪灵动岛。
+/// 磁盘页极简顶栏：左侧卷名 + 实时可用空间 + 快照基准，右侧轻量玻璃操作胶囊。
 struct DiskHeader: View {
     @Environment(AppModel.self) private var model
     let tree: DiskTree?
@@ -75,7 +75,7 @@ struct DiskHeader: View {
             }
         }
         .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
         .padding(.horizontal, width < 820 ? 14 : 20)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
@@ -83,8 +83,10 @@ struct DiskHeader: View {
     }
 }
 
-/// 底部居中悬浮的液态玻璃控制胶囊：自定义玻璃 Switch + 自定义 matchedGeometry 滑动 Segmented 胶囊（告别方形 AppKit Picker）。
-struct FloatingDiskDock: View {
+/// 磁盘页直接展开的一键高频工具条（替代原来藏进小弹窗的设计）：
+/// - 全部展开/收起、仅看变化、仅可清理、快照对比、可用周期分段器（不可用项明确置灰并提示原因）、搜索框全部一键直达；
+/// - 最小占用/变化/占上级/建议可展开为紧贴其下的单行筛选条，不遮挡目录树行内容。
+struct DiskControlRibbon: View {
     @Environment(AppModel.self) private var model
     @Bindable var state: SnapshotDiffState
     let period: DiskPeriod
@@ -94,7 +96,7 @@ struct FloatingDiskDock: View {
     let toggleAll: () -> Void
     let reset: () -> Void
 
-    @State private var showAdvancedFilters = false
+    @State private var showFilterStrip = false
 
     private var cleanableOnly: Binding<Bool> {
         Binding(
@@ -103,14 +105,19 @@ struct FloatingDiskDock: View {
         )
     }
 
-    private var quickBaseline: Binding<BaselineChoice> {
+    private var visibleBaselines: [BaselineChoice] {
+        // 优先展示「较上次」以及当前真实有历史快照支撑的周期，若近 7 天暂无更早快照则自动展示近 1 天/近 3 天并置灰提示近 7 天。
+        var list: [BaselineChoice] = [.previous]
+        if model.baselineCandidates[.day1] != nil { list.append(.day1) }
+        if model.baselineCandidates[.day3] != nil { list.append(.day3) }
+        list.append(.day7)
+        if model.baselineCandidates[.day30] != nil { list.append(.day30) }
+        return list
+    }
+
+    private var baselineBinding: Binding<BaselineChoice> {
         Binding(
-            get: {
-                switch model.baselineChoice {
-                case .previous, .day7, .day30: return model.baselineChoice
-                default: return .day7
-                }
-            },
+            get: { model.baselineChoice },
             set: { next in
                 model.setBaseline(next)
                 state.fromID = nil
@@ -120,181 +127,152 @@ struct FloatingDiskDock: View {
     }
 
     var body: some View {
-        HStack(spacing: 11) {
-            // 搜索框
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                TextField("搜索目录…", text: $state.query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                if !state.query.isEmpty {
-                    Button { state.query = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 11)
-            .frame(width: 138, height: 30)
-            .background(Color.black.opacity(0.20), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
-
-            Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 18)
-
-            // 独立布尔开关（自定义液态玻璃 Switch，单行不折行）
-            GlassSwitchToggle(
-                title: "仅看变化",
-                isOn: $state.changesOnly,
-                disabled: period.from == nil && !state.changesOnly
-            )
-
-            GlassSwitchToggle(
-                title: "仅可清理",
-                isOn: cleanableOnly
-            )
-
-            Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 18)
-
-            // 互斥单选胶囊分段控制器（物理弹簧滑块，无硬直角蓝色块）
-            GlassSegmentedControl(
-                selection: quickBaseline,
-                items: [
-                    .init(value: .previous, title: "较上次"),
-                    .init(value: .day7, title: "近 7 天"),
-                    .init(value: .day30, title: "近 30 天")
-                ],
-                disabled: sessions.count < 2
-            )
-
-            // 高级筛选弹出浮层
-            Button {
-                showAdvancedFilters.toggle()
-            } label: {
-                Image(systemName: model.diskFilter.isActive || state.comparing ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(model.diskFilter.isActive || state.comparing ? WorkspaceStyle.accent : .primary)
-                    .frame(width: 28, height: 28)
-                    .background(Color.primary.opacity(0.08), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("大小阈值、增量筛选、展开全部与自定义快照对比")
-            .popover(isPresented: $showAdvancedFilters, arrowEdge: .top) {
-                advancedPopover
-            }
-
-            if model.diskFilter.isActive || !state.query.isEmpty || state.changesOnly {
-                Button(action: reset) {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Color.primary.opacity(0.08), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("重置筛选")
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .glassCapsule(material: .regularMaterial, elevated: true)
-    }
-
-    private var advancedPopover: some View {
-        @Bindable var model = model
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("高级筛选与目录树工具")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Button("重置", action: reset)
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                    .disabled(!model.diskFilter.isActive && state.query.isEmpty && !state.changesOnly)
-            }
-
-            DiskSizeSlider(value: $model.diskFilter.size)
-
-            Divider()
-
-            HStack(spacing: 8) {
-                Picker("变化", selection: $model.diskFilter.delta) {
-                    ForEach(DiskDeltaFilter.allCases) { Text($0.menuTitle).tag($0) }
-                }
-                .frame(maxWidth: .infinity)
-                .disabled(period.from == nil && model.diskFilter.delta == .all)
-
-                Picker("占上级", selection: $model.diskFilter.share) {
-                    ForEach(DiskShareFilter.allCases) { Text($0.menuTitle).tag($0) }
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .controlSize(.small)
-
-            Picker("建议类型", selection: $model.diskFilter.conclusion) {
-                ForEach(DiskConclusionFilter.allCases) { Text($0.menuTitle).tag($0) }
-            }
-            .controlSize(.small)
-
-            Divider()
-
-            HStack(spacing: 8) {
+        VStack(spacing: 0) {
+            // 第一行：全部高频操作直接展开，一键直达
+            HStack(spacing: 9) {
                 Button(action: toggleAll) {
                     Label(expandedAll ? "全部收起" : "全部展开", systemImage: expandedAll ? "chevron.up.2" : "chevron.down.2")
                 }
-                .controlSize(.small)
+                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
                 .disabled(!hasTree)
+
+                GlassSwitchToggle(
+                    title: "仅看变化",
+                    isOn: $state.changesOnly,
+                    disabled: period.from == nil && !state.changesOnly
+                )
+
+                GlassSwitchToggle(
+                    title: "仅可清理",
+                    isOn: cleanableOnly
+                )
+
+                Rectangle().fill(Color.primary.opacity(0.10)).frame(width: 1, height: 16)
+
+                // 互斥周期分段器：真实可用的周期直接可点，暂无更早快照的周期清晰置灰并附 tooltip 说明原因
+                GlassSegmentedControl(
+                    selection: baselineBinding,
+                    items: visibleBaselines.map { option in
+                        let available = model.baselineCandidates[option] != nil && period.to?.root == model.primaryRoot
+                        let tip = available
+                            ? "切换到「\(option.title)」基准对比"
+                            : "当前最早快照不足 \(option.days ?? 1) 天，暂无法按「\(option.title)」对比"
+                        return .init(value: option, title: option.title, enabled: available, helpText: tip)
+                    },
+                    disabled: sessions.count < 2
+                )
 
                 Button {
                     state.comparing.toggle()
                     if !state.comparing { state.fromID = nil; state.toID = nil }
                 } label: {
-                    Label(state.comparing ? "退出对比" : "自定义快照对比", systemImage: "arrow.left.arrow.right")
+                    Label(state.comparing ? "退出对比" : "快照对比", systemImage: "arrow.left.arrow.right")
                 }
-                .controlSize(.small)
+                .buttonStyle(GlassButtonStyle(tone: state.comparing ? .accent : .subtle, compact: true))
                 .disabled(sessions.count < 2 && !state.comparing)
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                if sessions.count >= 2 {
-                    Menu("基准") {
-                        ForEach(BaselineChoice.allCases) { option in
-                            Button(option.title) {
-                                model.setBaseline(option)
-                                state.fromID = nil
-                                state.toID = nil
-                            }
-                            .disabled(model.baselineCandidates[option] == nil || period.to?.root != model.primaryRoot)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("搜索目录…", text: $state.query)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                    if !state.query.isEmpty {
+                        Button { state.query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
                         }
-                        Divider()
-                        Menu("对比终点") {
-                            ForEach(sessions.dropLast()) { end in
-                                Button("#\(end.id)  " + Format.dateTime(end.finishedAt)) {
-                                    state.comparing = true
-                                    state.toID = end.id
-                                    state.fromID = sessions.first { $0.finishedAt < end.finishedAt }?.id
-                                }
-                            }
-                        }
-                        Menu("对比起点") {
-                            ForEach(sessions.filter { $0.finishedAt < (period.to?.finishedAt ?? .distantPast) }) { start in
-                                Button("#\(start.id)  " + Format.dateTime(start.finishedAt)) {
-                                    state.comparing = true
-                                    state.fromID = start.id
-                                    state.toID = period.to?.id
-                                }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(width: 152, height: 27)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5))
+
+                Button {
+                    withAnimation(SpatialMetrics.snappySpring) { showFilterStrip.toggle() }
+                } label: {
+                    Label(model.diskFilter.isActive ? "已筛选" : "筛选", systemImage: "line.3.horizontal.decrease.circle")
+                }
+                .buttonStyle(GlassButtonStyle(tone: (showFilterStrip || model.diskFilter.isActive) ? .accent : .subtle, compact: true))
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
+
+            // 可选展开的第二行：大小滑杆 + 变化 / 占上级 / 建议 + 自定义起止快照
+            if showFilterStrip || state.comparing || model.diskFilter.isActive {
+                filterStrip
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 8)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 0.5)
+        }
+    }
+
+    private var filterStrip: some View {
+        @Bindable var model = model
+        return HStack(spacing: 12) {
+            DiskSizeSlider(value: $model.diskFilter.size)
+            Rectangle().fill(Color.primary.opacity(0.10)).frame(width: 1, height: 16)
+            Picker("变化", selection: $model.diskFilter.delta) {
+                ForEach(DiskDeltaFilter.allCases) { Text($0.menuTitle).tag($0) }
+            }
+            .labelsHidden().controlSize(.small).fixedSize()
+            .disabled(period.from == nil && model.diskFilter.delta == .all)
+
+            Picker("占上级", selection: $model.diskFilter.share) {
+                ForEach(DiskShareFilter.allCases) { Text($0.menuTitle).tag($0) }
+            }
+            .labelsHidden().controlSize(.small).fixedSize()
+
+            Picker("建议", selection: $model.diskFilter.conclusion) {
+                ForEach(DiskConclusionFilter.allCases) { Text($0.menuTitle).tag($0) }
+            }
+            .labelsHidden().controlSize(.small).fixedSize()
+
+            if state.comparing && sessions.count >= 2 {
+                Rectangle().fill(Color.primary.opacity(0.10)).frame(width: 1, height: 16)
+                Menu("自定义起止快照") {
+                    Menu("对比起点") {
+                        ForEach(sessions.filter { $0.finishedAt < (period.to?.finishedAt ?? .distantPast) }) { start in
+                            Button("#\(start.id)  " + Format.dateTime(start.finishedAt)) {
+                                state.comparing = true
+                                state.fromID = start.id
+                                state.toID = period.to?.id
                             }
                         }
                     }
-                    .controlSize(.small)
+                    Menu("对比终点") {
+                        ForEach(sessions.dropLast()) { end in
+                            Button("#\(end.id)  " + Format.dateTime(end.finishedAt)) {
+                                state.comparing = true
+                                state.toID = end.id
+                                state.fromID = sessions.first { $0.finishedAt < end.finishedAt }?.id
+                            }
+                        }
+                    }
                 }
+                .controlSize(.small)
+                .fixedSize()
             }
+
+            Spacer(minLength: 0)
+
+            Button("重置", action: reset)
+                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+                .disabled(!model.diskFilter.isActive && state.query.isEmpty && !state.changesOnly)
         }
-        .padding(14)
-        .frame(width: 380)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
     }
 }
 
@@ -312,7 +290,7 @@ private struct DiskSizeSlider: View {
     var body: some View {
         let current = DiskSizeFilter(index: Int(position.wrappedValue.rounded()))
         HStack(spacing: 8) {
-            Text("最小占用").font(.callout).fixedSize()
+            Text("大小").font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
             Slider(value: position, in: 0...Double(DiskSizeFilter.steps.count - 1)) { editing in
                 if editing {
                     preview = Double(value.index)
@@ -322,9 +300,10 @@ private struct DiskSizeSlider: View {
                 }
             }
             .controlSize(.small)
+            .frame(minWidth: 90, idealWidth: 150, maxWidth: 200)
             Text(current.title)
-                .font(.callout.monospacedDigit())
-                .frame(width: 78, alignment: .trailing)
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .frame(width: 72, alignment: .leading)
                 .foregroundStyle(current == .all ? Color.secondary : WorkspaceStyle.accent)
         }
     }

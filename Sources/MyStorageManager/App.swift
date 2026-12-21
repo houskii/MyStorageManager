@@ -175,16 +175,42 @@ private struct WindowBackdropView: View {
     var body: some View {
         ZStack {
             BehindWindowGlass(material: .underWindowBackground, blendingMode: .behindWindow, state: .active)
-            WorkspaceStyle.smokedGlassFill(for: scheme, opacity: scheme == .dark ? 0.62 : 0.46)
-            LinearGradient(
-                colors: [
-                    WorkspaceStyle.accent.opacity(scheme == .dark ? 0.08 : 0.04),
-                    WorkspaceStyle.indigo.opacity(scheme == .dark ? 0.07 : 0.03),
-                    Color.clear
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            if scheme == .dark {
+                // 午夜深蓝极光氛围基底（复刻原型的深邃蓝紫通透玻璃质感，0 实时模糊开销）
+                Color(red: 0.038, green: 0.052, blue: 0.098).opacity(0.84)
+                RadialGradient(
+                    colors: [Color(red: 0.14, green: 0.56, blue: 0.94).opacity(0.24), Color.clear],
+                    center: UnitPoint(x: 0.18, y: 0.16),
+                    startRadius: 20,
+                    endRadius: 560
+                )
+                RadialGradient(
+                    colors: [Color(red: 0.44, green: 0.30, blue: 0.92).opacity(0.22), Color.clear],
+                    center: UnitPoint(x: 0.84, y: 0.18),
+                    startRadius: 20,
+                    endRadius: 540
+                )
+                RadialGradient(
+                    colors: [Color(red: 0.06, green: 0.62, blue: 0.52).opacity(0.16), Color.clear],
+                    center: UnitPoint(x: 0.52, y: 0.94),
+                    startRadius: 20,
+                    endRadius: 520
+                )
+            } else {
+                Color.white.opacity(0.64)
+                RadialGradient(
+                    colors: [Color.blue.opacity(0.10), Color.clear],
+                    center: UnitPoint(x: 0.20, y: 0.15),
+                    startRadius: 20,
+                    endRadius: 520
+                )
+                RadialGradient(
+                    colors: [Color.indigo.opacity(0.08), Color.clear],
+                    center: UnitPoint(x: 0.85, y: 0.20),
+                    startRadius: 20,
+                    endRadius: 500
+                )
+            }
         }
     }
 }
@@ -201,11 +227,10 @@ struct RootView: View {
                     .glassSurface(cornerRadius: SpatialMetrics.panelRadius, material: .thinMaterial)
             } else {
                 ZStack(alignment: .top) {
-                    // 内容主画布（L1）：保持目录树滚动位置与展开状态，子页面切换带苹果空间淡入缩放。
+                    // 内容主画布（L1）：保持目录树滚动位置和展开状态，切页零缩放掉帧，响应瞬间跟手。
                     ZStack {
                         DiskView()
                             .opacity(onDisk ? 1 : 0)
-                            .scaleEffect(onDisk ? 1 : 0.992)
                             .disabled(!onDisk)
                             .allowsHitTesting(onDisk)
                             .accessibilityHidden(!onDisk)
@@ -214,10 +239,10 @@ struct RootView: View {
                             destination
                                 .id(model.page)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .transition(.opacity.combined(with: .scale(scale: 0.99)))
+                                .transition(.opacity)
                         }
                     }
-                    .animation(SpatialMetrics.spring, value: model.page)
+                    .animation(.easeOut(duration: 0.14), value: model.page)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     // 顶部中置悬浮「存储灵动岛」（L3）：零布局位移承接扫描、AI、清理进度与双活待清理卫星徽标。
@@ -229,7 +254,9 @@ struct RootView: View {
                 .glassSurface(cornerRadius: SpatialMetrics.panelRadius, material: .ultraThinMaterial, tintOpacity: 0.025)
             }
         }
-        .padding(SpatialMetrics.windowInset)
+        .padding(.horizontal, SpatialMetrics.windowInset)
+        .padding(.bottom, SpatialMetrics.windowInset)
+        .padding(.top, 6)
         .ignoresSafeArea(.container, edges: .top)
         .background {
             WindowBackdropView()

@@ -7,7 +7,7 @@ import SwiftUI
 struct MenuBarLabelView: View {
     @Environment(AppModel.self) private var model
 
-    private static let cachedIcon: NSImage = BrandIconRenderer.menuBarImage(pointSize: 18, includeGlassPlate: true)
+    private static let cachedIcon: NSImage = BrandIconRenderer.cached(pointSize: 18, includeGlassPlate: true)
 
     private var showFreeText: Bool {
         UserDefaults.standard.object(forKey: "showMenuBarFreeSpace") as? Bool ?? true
@@ -335,17 +335,21 @@ struct MenuBarHubView: View {
 
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(queuedCount > 0 ? "待清理清单 · \(queuedCount) 项" : (model.config.enabledRuleCount == 0 ? "规则未启用" : "规则可清理估算"))
+                Text(queuedCount > 0 ? "待清理清单 · \(queuedCount) 项" : (ruleBytes > 0 ? "规则可清理估算" : "清理规则状态"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(queuedCount > 0 ? Color.orange : Color.secondary)
-                if queuedCount == 0 && model.config.enabledRuleCount == 0 {
-                    Text("按开发类型启用")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                } else {
-                    Text(Format.bytes(queuedCount > 0 ? queuedBytes : ruleBytes))
+                if queuedCount > 0 {
+                    Text(Format.bytes(queuedBytes))
                         .font(.system(size: 16.5, weight: .bold))
                         .monospacedDigit()
+                } else if ruleBytes > 0 {
+                    Text(Format.bytes(ruleBytes))
+                        .font(.system(size: 16.5, weight: .bold))
+                        .monospacedDigit()
+                } else {
+                    Text(model.config.enabledRuleCount == 0 ? "按开发类型启用规则" : "当前无命中可清理项")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
                 }
             }
             Spacer(minLength: 4)

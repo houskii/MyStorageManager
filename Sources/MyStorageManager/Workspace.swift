@@ -4,42 +4,39 @@ import SwiftUI
 
 enum SpatialMetrics {
     static let windowInset: CGFloat = 10
-    static let panelRadius: CGFloat = 16
-    static let cardRadius: CGFloat = 16
+    static let panelRadius: CGFloat = 15
+    static let cardRadius: CGFloat = 14
     static let innerRadius: CGFloat = 10
     static let itemRadius: CGFloat = 9
-    static let islandCompactHeight: CGFloat = 38
-    static let islandExpandedRadius: CGFloat = 26
-    static let spring = Animation.spring(response: 0.38, dampingFraction: 0.80)
-    static let snappySpring = Animation.spring(response: 0.30, dampingFraction: 0.84)
+    static let spring = Animation.spring(response: 0.30, dampingFraction: 0.86)
+    static let snappySpring = Animation.spring(response: 0.22, dampingFraction: 0.88)
 }
 
 enum WorkspaceStyle {
     static let accent = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.32, green: 0.70, blue: 1.0, alpha: 1)
+            ? NSColor(srgbRed: 0.24, green: 0.64, blue: 1.0, alpha: 1)
             : NSColor(srgbRed: 0.0, green: 0.46, blue: 0.96, alpha: 1)
     })
     static let indigo = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.68, green: 0.64, blue: 1.0, alpha: 1)
+            ? NSColor(srgbRed: 0.66, green: 0.62, blue: 1.0, alpha: 1)
             : NSColor(srgbRed: 0.35, green: 0.34, blue: 0.84, alpha: 1)
     })
     static let paper = Color(nsColor: .textBackgroundColor)
     static let canvas = Color(nsColor: .windowBackgroundColor)
 
-    /// 深色模式下用深邃烟熏暗化层压住 macOS 毛玻璃发灰雾感，浅色模式下保持明亮通透白霜感。
+    /// 轻量午夜蓝紫烟熏玻璃层：让底层午夜极光氛围自然透出（0.48~0.72 透光率，绝不死灰，且零叠加实时模糊卡顿）。
     static func smokedGlassFill(for scheme: ColorScheme, opacity: Double) -> Color {
         scheme == .dark
-            ? Color(red: 0.055, green: 0.063, blue: 0.095).opacity(opacity)
+            ? Color(red: 0.055, green: 0.074, blue: 0.128).opacity(opacity)
             : Color.white.opacity(opacity)
     }
 
-    /// 单层顶部镜面高光描边（避免双层线框感）。
     static func specularRim(for scheme: ColorScheme) -> LinearGradient {
         if scheme == .dark {
             return LinearGradient(
-                colors: [Color.white.opacity(0.22), Color.white.opacity(0.08), Color.white.opacity(0.03)],
+                colors: [Color.white.opacity(0.18), Color.white.opacity(0.06), Color.white.opacity(0.03)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -53,13 +50,13 @@ enum WorkspaceStyle {
     }
 }
 
-/// 真实 macOS 桌面后折射玻璃视图（NSVisualEffectView.BlendingMode.behindWindow），让桌面壁纸真实透射进窗口。
+/// 窗口根部唯一一层真实 macOS 桌面后折射玻璃视图（硬件加速，不与其他 Material 嵌套）。
 struct BehindWindowGlass: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .hudWindow
+    var material: NSVisualEffectView.Material = .underWindowBackground
     var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
     var state: NSVisualEffectView.State = .active
 
-    func makeNSView(context: Context) -> NSVisualEffectView {
+    func makeNSView(context: Context) -> NSView {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
@@ -68,14 +65,15 @@ struct BehindWindowGlass: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
-        nsView.state = state
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard let view = nsView as? NSVisualEffectView else { return }
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
     }
 }
 
-/// 将宿主 NSWindow 配置为透明全幅玻璃窗体：红黄绿灯直接融入左上角悬浮侧栏，消除顶部独立黑条。
+/// 将宿主 NSWindow 配置为透明全幅玻璃窗体，并确保红黄绿灯稳妥落在悬浮侧栏内部（绝不压边）。
 struct LiquidWindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -94,21 +92,22 @@ struct LiquidWindowConfigurator: NSViewRepresentable {
     }
 
     private func configure(_ window: NSWindow) {
-        window.styleMask.insert(.fullSizeContentView)
+        if !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
+        }
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = true
         window.isOpaque = false
         window.backgroundColor = .clear
-        window.toolbarStyle = .unifiedCompact
-        // 微调红黄绿灯位置，使其稳妥落在悬浮玻璃侧栏左上角内侧
+        window.toolbarStyle = .unified
+        // 红黄绿灯下沉至侧栏顶内侧（距离窗口顶边约 18pt，侧栏顶边为 8pt，留出 10pt 干净内边距）
         if let closeBtn = window.standardWindowButton(.closeButton),
            let minBtn = window.standardWindowButton(.miniaturizeButton),
            let zoomBtn = window.standardWindowButton(.zoomButton) {
-            let superHeight = closeBtn.superview?.bounds.height ?? 28
-            let targetY = max(4, superHeight - 24)
             for (idx, btn) in [closeBtn, minBtn, zoomBtn].enumerated() {
-                btn.setFrameOrigin(NSPoint(x: 20 + CGFloat(idx) * 20, y: targetY))
+                btn.setFrameOrigin(NSPoint(x: 20 + CGFloat(idx) * 20, y: 2))
             }
         }
     }
@@ -117,26 +116,22 @@ struct LiquidWindowConfigurator: NSViewRepresentable {
 struct GlassSurfaceModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     var cornerRadius: CGFloat
-    var material: Material
     var elevated: Bool
     var tintOpacity: Double
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let darkOpacity = elevated ? 0.84 : max(0.58, min(0.76, 0.58 + tintOpacity * 2))
-        let lightOpacity = elevated ? 0.86 : 0.66
+        let darkOpacity = elevated ? 0.84 : max(0.46, min(0.66, 0.46 + tintOpacity * 2.2))
+        let lightOpacity = elevated ? 0.90 : 0.72
         content
-            .background {
-                ZStack {
-                    shape.fill(material)
-                    shape.fill(WorkspaceStyle.smokedGlassFill(for: scheme, opacity: scheme == .dark ? darkOpacity : lightOpacity))
-                }
-            }
+            .background(
+                shape.fill(WorkspaceStyle.smokedGlassFill(for: scheme, opacity: scheme == .dark ? darkOpacity : lightOpacity))
+            )
             .overlay(shape.strokeBorder(WorkspaceStyle.specularRim(for: scheme), lineWidth: 0.75))
             .shadow(
-                color: Color.black.opacity(elevated ? (scheme == .dark ? 0.52 : 0.16) : (scheme == .dark ? 0.24 : 0.07)),
-                radius: elevated ? 26 : 10,
-                y: elevated ? 12 : 4
+                color: Color.black.opacity(elevated ? (scheme == .dark ? 0.44 : 0.14) : (scheme == .dark ? 0.18 : 0.05)),
+                radius: elevated ? 20 : 8,
+                y: elevated ? 8 : 3
             )
     }
 }
@@ -148,36 +143,32 @@ extension View {
         elevated: Bool = false,
         tintOpacity: Double = 0.03
     ) -> some View {
-        modifier(GlassSurfaceModifier(cornerRadius: cornerRadius, material: material, elevated: elevated, tintOpacity: tintOpacity))
+        modifier(GlassSurfaceModifier(cornerRadius: cornerRadius, elevated: elevated, tintOpacity: tintOpacity))
     }
 
     func glassCapsule(material: Material = .regularMaterial, elevated: Bool = true) -> some View {
-        modifier(GlassCapsuleModifier(material: material, elevated: elevated))
+        modifier(GlassCapsuleModifier(elevated: elevated))
     }
 }
 
 struct GlassCapsuleModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
-    var material: Material
     var elevated: Bool
 
     func body(content: Content) -> some View {
         content
-            .background {
-                ZStack {
-                    Capsule().fill(material)
-                    Capsule().fill(
-                        scheme == .dark
-                            ? Color(red: 0.07, green: 0.08, blue: 0.12).opacity(0.84)
-                            : Color.white.opacity(0.84)
-                    )
-                }
-            }
+            .background(
+                Capsule().fill(
+                    scheme == .dark
+                        ? Color(red: 0.09, green: 0.10, blue: 0.14).opacity(0.92)
+                        : Color.white.opacity(0.92)
+                )
+            )
             .overlay(Capsule().strokeBorder(WorkspaceStyle.specularRim(for: scheme), lineWidth: 0.75))
             .shadow(
-                color: Color.black.opacity(elevated ? (scheme == .dark ? 0.56 : 0.18) : 0.14),
-                radius: elevated ? 24 : 8,
-                y: elevated ? 10 : 3
+                color: Color.black.opacity(elevated ? (scheme == .dark ? 0.45 : 0.14) : 0.10),
+                radius: elevated ? 16 : 6,
+                y: elevated ? 6 : 2
             )
     }
 }
@@ -199,13 +190,12 @@ struct AppleIconBadge: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.5)
+                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.5)
             )
-            .shadow(color: (colors.first ?? .blue).opacity(0.32), radius: 5, y: 2)
     }
 }
 
-/// 与底部 Dock 图标一致的环形存储矢量徽章，底板替换为通透毛玻璃圆角方块（支持任意尺寸与菜单栏 18pt 渲染）。
+/// 与底部 Dock 一致的环形存储矢量徽章（毛玻璃底板 + 位图静态缓存，0 帧渲染开销）。
 struct BrandGlassIcon: View {
     @Environment(\.colorScheme) private var scheme
     var size: CGFloat = 28
@@ -213,33 +203,42 @@ struct BrandGlassIcon: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
         ZStack {
-            shape.fill(.ultraThinMaterial)
             shape.fill(
                 LinearGradient(
                     colors: [
-                        Color.white.opacity(scheme == .dark ? 0.16 : 0.65),
-                        Color.white.opacity(scheme == .dark ? 0.04 : 0.25)
+                        Color.white.opacity(scheme == .dark ? 0.16 : 0.75),
+                        Color.white.opacity(scheme == .dark ? 0.06 : 0.40)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
             )
-            Image(nsImage: BrandIconRenderer.menuBarImage(pointSize: size * 0.84, includeGlassPlate: false))
+            Image(nsImage: BrandIconRenderer.cached(pointSize: size * 0.84, includeGlassPlate: false))
                 .resizable()
                 .interpolation(.high)
                 .frame(width: size * 0.84, height: size * 0.84)
         }
         .frame(width: size, height: size)
         .overlay(shape.strokeBorder(WorkspaceStyle.specularRim(for: scheme), lineWidth: 0.6))
-        .shadow(color: Color.black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 4, y: 2)
     }
 }
 
-/// 使用与 scripts/generate_icon.swift 完全相同的环形占比 + 琥珀抽离块 + 星点几何绘制高分矢量图标，供顶部状态栏和毛玻璃徽章复用。
+/// 高分矢量图标绘制器（带静态缓存，避免 SwiftUI 视图刷新时重复光栅化导致掉帧）。
+@MainActor
 enum BrandIconRenderer {
+    private static var cache: [String: NSImage] = [:]
+
+    static func cached(pointSize: CGFloat = 18, includeGlassPlate: Bool = true) -> NSImage {
+        let key = "\(Int((pointSize * 2).rounded()))-\(includeGlassPlate)"
+        if let hit = cache[key] { return hit }
+        let rendered = menuBarImage(pointSize: pointSize, includeGlassPlate: includeGlassPlate)
+        cache[key] = rendered
+        return rendered
+    }
+
     static func menuBarImage(pointSize: CGFloat = 18, includeGlassPlate: Bool = true) -> NSImage {
         let scale: CGFloat = 2
-        let px = Int((pointSize * scale).rounded())
+        let px = max(16, Int((pointSize * scale).rounded()))
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -268,7 +267,6 @@ enum BrandIconRenderer {
         }
 
         if includeGlassPlate {
-            // 毛玻璃感半透明微高光底板（在深浅状态栏上都能透出系统菜单栏材质）
             let plateRect = NSRect(x: 56 * s, y: 56 * s, width: 912 * s, height: 912 * s)
             let plate = NSBezierPath(roundedRect: plateRect, xRadius: 230 * s, yRadius: 230 * s)
             NSGraphicsContext.saveGraphicsState()
@@ -299,7 +297,6 @@ enum BrandIconRenderer {
             ringSeg(center: center, inner: inner, outer: outer, from: start + gap, to: end - gap).fill()
         }
 
-        // 外移琥珀色可回收弧段
         let pulledStart: CGFloat = 318
         let pulledEnd: CGFloat = 360
         let bisector = (90 - (pulledStart + pulledEnd) / 2) * .pi / 180
@@ -308,7 +305,6 @@ enum BrandIconRenderer {
         rgb(255, 178, 56).setFill()
         ringSeg(center: pulledCenter, inner: inner, outer: outer + 14 * s, from: pulledStart + gap, to: pulledEnd - gap).fill()
 
-        // 中心主轴
         let hubR = (includeGlassPlate ? 58 : 66) * s
         rgb(240, 246, 255, 0.92).setFill()
         NSBezierPath(ovalIn: NSRect(x: center.x - hubR, y: center.y - hubR, width: hubR * 2, height: hubR * 2)).fill()
@@ -322,7 +318,7 @@ enum BrandIconRenderer {
     }
 }
 
-/// 统一苹果液态玻璃胶囊按钮样式（取代割裂的系统直角灰/蓝按钮，带悬停微光与按压弹性反馈）。
+/// 统一苹果液态玻璃胶囊按钮样式（深邃高对比苹果蓝主按钮 + 清爽通透次按钮 + 琥珀清理按钮）。
 enum GlassButtonTone {
     case subtle, accent, amber, destructive
 }
@@ -348,14 +344,12 @@ struct GlassButtonStyle: ButtonStyle {
                 .font(.system(size: compact ? 11.5 : 12.5, weight: tone == .subtle ? .medium : .semibold))
                 .foregroundStyle(foreground)
                 .padding(.horizontal, compact ? 11 : 14)
-                .frame(height: compact ? 27 : 31)
+                .frame(height: compact ? 27 : 32)
                 .background(fill, in: Capsule())
                 .overlay(Capsule().strokeBorder(border, lineWidth: 0.6))
-                .shadow(color: shadowColor, radius: hovered ? 10 : 5, y: 2)
-                .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+                .scaleEffect(configuration.isPressed ? 0.965 : 1.0)
                 .opacity(isEnabled ? 1 : 0.42)
-                .animation(.spring(response: 0.24, dampingFraction: 0.78), value: configuration.isPressed)
-                .animation(.easeOut(duration: 0.15), value: hovered)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
                 .onHover { hovered = $0 }
         }
 
@@ -364,54 +358,51 @@ struct GlassButtonStyle: ButtonStyle {
             case .subtle: return .primary
             case .accent: return .white
             case .amber: return Color(red: 0.12, green: 0.08, blue: 0.02)
-            case .destructive: return .red
+            case .destructive: return Color(red: 1.0, green: 0.36, blue: 0.34)
             }
         }
 
         private var fill: AnyShapeStyle {
             switch tone {
             case .subtle:
-                let base = scheme == .dark ? Color.white.opacity(hovered ? 0.14 : 0.09) : Color.black.opacity(hovered ? 0.09 : 0.055)
+                let base = scheme == .dark ? Color.white.opacity(hovered ? 0.15 : 0.09) : Color.black.opacity(hovered ? 0.09 : 0.055)
                 return AnyShapeStyle(base)
             case .accent:
                 return AnyShapeStyle(LinearGradient(
-                    colors: [WorkspaceStyle.accent.opacity(hovered ? 1.0 : 0.92), WorkspaceStyle.indigo.opacity(hovered ? 0.95 : 0.85)],
+                    colors: [
+                        Color(red: 0.06, green: 0.52, blue: 1.0).opacity(hovered ? 1.0 : 0.94),
+                        Color(red: 0.0, green: 0.40, blue: 0.88).opacity(hovered ? 1.0 : 0.94)
+                    ],
                     startPoint: .top, endPoint: .bottom
                 ))
             case .amber:
                 return AnyShapeStyle(LinearGradient(
-                    colors: [Color(red: 1.0, green: 0.72, blue: 0.20), Color(red: 0.98, green: 0.58, blue: 0.06)],
+                    colors: [Color(red: 1.0, green: 0.72, blue: 0.20), Color(red: 0.96, green: 0.56, blue: 0.05)],
                     startPoint: .top, endPoint: .bottom
                 ))
             case .destructive:
-                return AnyShapeStyle(Color.red.opacity(hovered ? 0.20 : 0.12))
+                return AnyShapeStyle(Color.red.opacity(hovered ? 0.22 : 0.14))
             }
         }
 
         private var border: Color {
             switch tone {
-            case .subtle: return Color.white.opacity(scheme == .dark ? (hovered ? 0.24 : 0.15) : 0.65)
-            case .accent: return Color.white.opacity(0.32)
-            case .amber: return Color.white.opacity(0.45)
-            case .destructive: return Color.red.opacity(0.35)
-            }
-        }
-
-        private var shadowColor: Color {
-            switch tone {
-            case .accent: return WorkspaceStyle.accent.opacity(0.28)
-            case .amber: return Color.orange.opacity(0.26)
-            default: return Color.black.opacity(scheme == .dark ? 0.20 : 0.06)
+            case .subtle: return Color.white.opacity(scheme == .dark ? (hovered ? 0.24 : 0.14) : 0.65)
+            case .accent: return Color.white.opacity(0.28)
+            case .amber: return Color.white.opacity(0.42)
+            case .destructive: return Color.red.opacity(0.32)
             }
         }
     }
 }
 
-/// 自定义苹果液态玻璃滑动分段控制器（替代 AppKit 硬直角蓝色 Picker，带 matchedGeometryEffect 物理滑块）。
+/// 自定义苹果液态玻璃滑动分段控制器（支持逐项禁用态与悬浮提示，带 matchedGeometryEffect 物理滑块）。
 struct GlassSegmentedControl<Option: Hashable>: View {
     struct Item: Identifiable {
         let value: Option
         let title: String
+        var enabled: Bool = true
+        var helpText: String?
         var id: Option { value }
     }
 
@@ -425,38 +416,35 @@ struct GlassSegmentedControl<Option: Hashable>: View {
         HStack(spacing: 2) {
             ForEach(items) { item in
                 let isSelected = selection == item.value
+                let canTap = !disabled && item.enabled
                 Button {
-                    guard !disabled else { return }
-                    withAnimation(SpatialMetrics.spring) {
+                    guard canTap else { return }
+                    withAnimation(SpatialMetrics.snappySpring) {
                         selection = item.value
                     }
                 } label: {
                     Text(item.title)
                         .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .padding(.horizontal, 11)
+                        .foregroundStyle(isSelected ? Color.primary : (canTap ? Color.secondary : Color.secondary.opacity(0.32)))
+                        .padding(.horizontal, 10)
                         .frame(height: 24)
                         .contentShape(Capsule())
                         .background {
                             if isSelected {
                                 Capsule()
-                                    .fill(
-                                        scheme == .dark
-                                            ? Color.white.opacity(0.20)
-                                            : Color.white
-                                    )
+                                    .fill(scheme == .dark ? Color.white.opacity(0.20) : Color.white)
                                     .overlay(
                                         Capsule().strokeBorder(
-                                            Color.white.opacity(scheme == .dark ? 0.28 : 0.85),
+                                            Color.white.opacity(scheme == .dark ? 0.26 : 0.85),
                                             lineWidth: 0.5
                                         )
                                     )
-                                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.30 : 0.12), radius: 4, y: 1.5)
                                     .matchedGeometryEffect(id: "glassSegThumb", in: thumbSpace)
                             }
                         }
                 }
                 .buttonStyle(.plain)
+                .help(item.helpText ?? item.title)
             }
         }
         .padding(3)
@@ -469,7 +457,7 @@ struct GlassSegmentedControl<Option: Hashable>: View {
     }
 }
 
-/// 自定义液态玻璃迷你开关（清晰单行标签 + 弹性圆钮 + 翡翠绿激活微光）。
+/// 自定义液态玻璃迷你开关（清晰单行标签 + 弹性圆钮 + 翡翠绿激活态）。
 struct GlassSwitchToggle: View {
     var title: String
     @Binding var isOn: Bool
@@ -478,20 +466,18 @@ struct GlassSwitchToggle: View {
     var body: some View {
         Button {
             guard !disabled else { return }
-            withAnimation(SpatialMetrics.spring) {
+            withAnimation(SpatialMetrics.snappySpring) {
                 isOn.toggle()
             }
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule()
                         .fill(isOn ? Color.green : Color.primary.opacity(0.18))
-                        .frame(width: 30, height: 17)
-                        .shadow(color: isOn ? Color.green.opacity(0.35) : .clear, radius: 6)
+                        .frame(width: 28, height: 16)
                     Circle()
                         .fill(Color.white)
-                        .frame(width: 13, height: 13)
-                        .shadow(color: Color.black.opacity(0.28), radius: 2, y: 1)
+                        .frame(width: 12, height: 12)
                         .padding(2)
                 }
                 Text(title)
@@ -553,7 +539,7 @@ struct WorkspaceCard<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
-        .glassSurface(cornerRadius: SpatialMetrics.cardRadius, material: .regularMaterial)
+        .glassSurface(cornerRadius: SpatialMetrics.cardRadius)
     }
 }
 
@@ -581,7 +567,7 @@ struct AppleGroupedSection<Content: View>: View {
             VStack(spacing: 0) {
                 content
             }
-            .glassSurface(cornerRadius: SpatialMetrics.cardRadius, material: .regularMaterial)
+            .glassSurface(cornerRadius: SpatialMetrics.cardRadius)
         }
     }
 }
@@ -598,7 +584,7 @@ struct WorkspaceSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 顶部留空承接 macOS 原生红黄绿灯，使其自然嵌在悬浮侧栏左上角内侧
+            // 为原生红黄绿灯预留独立顶行空间（与 v0.3.x 水平对齐，绝不压在边框上）
             HStack {
                 Spacer()
                 Text("v\(version)")
@@ -609,9 +595,10 @@ struct WorkspaceSidebar: View {
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.08), in: Capsule())
             }
+            .frame(height: 26)
             .padding(.horizontal, 8)
-            .padding(.top, 12)
-            .padding(.bottom, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
 
             HStack(spacing: 9) {
                 BrandGlassIcon(size: 28)
@@ -651,19 +638,14 @@ struct WorkspaceSidebar: View {
         .padding(.horizontal, 9)
         .padding(.bottom, 9)
         .frame(width: 214)
-        .glassSurface(
-            cornerRadius: SpatialMetrics.panelRadius,
-            material: .ultraThinMaterial,
-            elevated: false,
-            tintOpacity: scheme == .dark ? 0.045 : 0.14
-        )
+        .glassSurface(cornerRadius: SpatialMetrics.panelRadius, tintOpacity: 0.05)
     }
 
     private var patrolMiniCard: some View {
         let isAgentActive = model.page == .agent || model.page == .patrol
         return VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(SpatialMetrics.spring) { model.navigate(page: .agent) }
+                model.navigate(page: .agent)
             } label: {
                 HStack(spacing: 9) {
                     AppleIconBadge(symbol: "sparkles", colors: [.purple, WorkspaceStyle.accent], size: 28)
@@ -687,14 +669,13 @@ struct WorkspaceSidebar: View {
                 Circle()
                     .fill(model.config.patrol.dailyHour != nil ? Color.green : Color.secondary.opacity(0.45))
                     .frame(width: 6, height: 6)
-                    .shadow(color: model.config.patrol.dailyHour != nil ? Color.green.opacity(0.7) : .clear, radius: 4)
                 Text(model.config.patrol.scheduleLabel)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 Button {
-                    withAnimation(SpatialMetrics.spring) { model.navigate(page: .patrol) }
+                    model.navigate(page: .patrol)
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11, weight: .medium))
@@ -733,7 +714,7 @@ struct WorkspaceSidebar: View {
     private func entry(_ page: Page, count: Int = 0, detail: String = "", tintOrange: Bool = false) -> some View {
         let active = model.page == page || (model.page == .diff && page == .disk)
         return Button {
-            withAnimation(SpatialMetrics.spring) {
+            withAnimation(SpatialMetrics.snappySpring) {
                 if page == .cleanup {
                     model.openCleanup(scope: model.primaryRoot ?? "/")
                 } else {
@@ -748,7 +729,7 @@ struct WorkspaceSidebar: View {
                     .foregroundStyle(active ? accent : .secondary)
                 Text(page.title)
                     .font(.system(size: 13, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.74))
+                    .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.76))
                 Spacer(minLength: 0)
                 if count > 0 {
                     Text("\(count)")
@@ -785,7 +766,6 @@ struct WorkspaceSidebar: View {
                             RoundedRectangle(cornerRadius: SpatialMetrics.itemRadius, style: .continuous)
                                 .strokeBorder(Color.white.opacity(scheme == .dark ? 0.18 : 0.55), lineWidth: 0.5)
                         )
-                        .shadow(color: accent.opacity(0.16), radius: 8, y: 2)
                         .matchedGeometryEffect(id: "activeSidebarItem", in: navSpace)
                 }
             }
