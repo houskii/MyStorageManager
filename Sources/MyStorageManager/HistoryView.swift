@@ -77,7 +77,7 @@ struct HistoryView: View {
                 }
             }
         }
-        .background(WorkspaceStyle.canvas)
+        .background(.clear)
         .onChange(of: latest?.id, initial: true) { _, id in
             if let id { expanded.insert(id) }
         }
@@ -108,13 +108,13 @@ struct HistoryView: View {
                         .font(.body.weight(.semibold)).monospacedDigit()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
+                .padding(18)
                 .background(
-                    LinearGradient(colors: [WorkspaceStyle.accent.opacity(0.11), Color.blue.opacity(0.07)],
+                    LinearGradient(colors: [WorkspaceStyle.indigo.opacity(0.14), WorkspaceStyle.accent.opacity(0.08)],
                                    startPoint: .leading, endPoint: .trailing),
-                    in: RoundedRectangle(cornerRadius: 13)
+                    in: RoundedRectangle(cornerRadius: SpatialMetrics.cardRadius, style: .continuous)
                 )
-                .overlay(RoundedRectangle(cornerRadius: 13).stroke(WorkspaceStyle.accent.opacity(0.2)))
+                .overlay(RoundedRectangle(cornerRadius: SpatialMetrics.cardRadius, style: .continuous).strokeBorder(WorkspaceStyle.indigo.opacity(0.28), lineWidth: 0.75))
             }
             WorkspaceCard("") {
                 HStack {

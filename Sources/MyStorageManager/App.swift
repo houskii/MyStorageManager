@@ -9,12 +9,18 @@ struct MyStorageManagerApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup("MyStorageManager") {
+        WindowGroup("MyStorageManager", id: "main") {
             RootView()
                 .environment(model)
                 .frame(minWidth: 1080, minHeight: 650)
+                .onAppear {
+                    AppDelegate.sharedModel = model
+                    model.mainWindowVisible = true
+                    model.startBackgroundScheduler()
+                }
         }
         .defaultSize(width: 1420, height: 870)
+        .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
@@ -38,10 +44,26 @@ struct MyStorageManagerApp: App {
                     .disabled(model.page != .disk)
             }
         }
+
+        // macOS 状态栏常驻监控中枢：点红灯关闭主窗口后仍保活定时巡检、FSEvents 与随时呼出控制面板。
+        MenuBarExtra {
+            MenuBarHubView()
+                .environment(model)
+                .onAppear {
+                    AppDelegate.sharedModel = model
+                    model.startBackgroundScheduler()
+                }
+        } label: {
+            MenuBarLabelView()
+                .environment(model)
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    static weak var sharedModel: AppModel?
     /// 鼠标侧键由当前窗口的 RootView 接管：true 为前进。
     static var sideButtonHandler: ((Bool) -> Void)?
     /// 磁盘页激活时把 Ctrl+左键 当作多选切换（避免被 .contextMenu 劫持；真右键 .rightMouseDown 不受影响）。
@@ -49,22 +71,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static var lastLeftClickHadControl = false
     private var sideButtonMonitor: Any?
     private var controlClickMonitor: Any?
+    private var windowCloseObserver: NSObjectProtocol?
+    private var windowOpenObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // swift run 启动时没有 bundle，需要手动设成常规 App 才会出现在 Dock 并拿到焦点。
         _ = Updates.shared
         NSApp.setActivationPolicy(.regular)
-        // 开发截图时用 MSM_APPEARANCE=light / dark 固定外观，检查深浅色下的对比度。
         switch ProcessInfo.processInfo.environment["MSM_APPEARANCE"] {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
         default: break
         }
-        // 开发截图时设置 MSM_NO_ACTIVATE，避免抢走正在用的窗口的键盘焦点。
         if ProcessInfo.processInfo.environment["MSM_NO_ACTIVATE"] == nil {
             NSApp.activate(ignoringOtherApps: true)
         }
-        // 鼠标侧键：3 后退、4 前进，和 Finder 一致；只在主窗口是 key window 且没有 sheet 时生效。
+
+        // 监听主窗口关闭：开启「状态栏后台驻留」时仅隐藏 Dock 并保活后台调度器与状态栏图标。
+        windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let closedWindow = notification.object as? NSWindow else { return }
+            let isMenuBarPanel = String(describing: type(of: closedWindow)).contains("MenuBarExtra")
+            guard !isMenuBarPanel else { return }
+            Task { @MainActor in
+                self?.handleMainWindowClosed(closedWindow)
+            }
+        }
+
+        windowOpenObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeMainNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                Self.sharedModel?.mainWindowVisible = true
+            }
+        }
+
         sideButtonMonitor = NSEvent.addLocalMonitorForEvents(matching: .otherMouseDown) { event in
             guard event.buttonNumber == 3 || event.buttonNumber == 4 else { return event }
             guard let window = event.window, window === NSApp.keyWindow,
@@ -72,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.sideButtonHandler?(event.buttonNumber == 4)
             return nil
         }
+
         controlClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
             let mods = event.modifierFlags.intersection([.control, .command, .option, .shift])
             let isCtrlClick = mods.contains(.control) && !mods.contains(.command) && !mods.contains(.option)
@@ -97,7 +143,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    private func handleMainWindowClosed(_ closedWindow: NSWindow) {
+        let remainingMain = NSApp.windows.contains { win in
+            win !== closedWindow && win.isVisible && win.canBecomeMain
+                && !String(describing: type(of: win)).contains("MenuBarExtra")
+        }
+        guard !remainingMain else { return }
+        Self.sharedModel?.mainWindowVisible = false
+        let keepAlive = Self.sharedModel?.keepRunningInMenuBar
+            ?? (UserDefaults.standard.object(forKey: "keepRunningInMenuBar") as? Bool ?? true)
+        if keepAlive && ProcessInfo.processInfo.environment["MSM_NO_ACTIVATE"] == nil {
+            // 仅剩状态栏常驻时收起 Dock 图标；点击状态栏「打开主工作台」会自动切回 .regular。
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        let keepAlive = Self.sharedModel?.keepRunningInMenuBar
+            ?? (UserDefaults.standard.object(forKey: "keepRunningInMenuBar") as? Bool ?? true)
+        return !keepAlive
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         AIAnalysisService.shutdownSharedAI()
@@ -108,24 +173,44 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: SpatialMetrics.windowInset) {
             WorkspaceSidebar()
-            Divider()
+
             if let error = model.startupError {
                 EmptyState(symbol: "exclamationmark.triangle", title: "无法打开本地数据库", message: error)
+                    .glassSurface(cornerRadius: SpatialMetrics.panelRadius, material: .thinMaterial)
             } else {
-                ZStack {
-                    // 保留树的滚动位置和展开状态。其他页面按需加载，避免隐藏的表单覆盖新设置。
-                    DiskView()
-                        .opacity(onDisk ? 1 : 0)
-                        .disabled(!onDisk).allowsHitTesting(onDisk).accessibilityHidden(!onDisk)
-                    if !onDisk {
-                        destination.frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(WorkspaceStyle.canvas)
+                ZStack(alignment: .top) {
+                    // 内容主画布（L1）：保持目录树滚动位置与展开状态，子页面切换带苹果空间淡入缩放。
+                    ZStack {
+                        DiskView()
+                            .opacity(onDisk ? 1 : 0)
+                            .scaleEffect(onDisk ? 1 : 0.992)
+                            .disabled(!onDisk)
+                            .allowsHitTesting(onDisk)
+                            .accessibilityHidden(!onDisk)
+
+                        if !onDisk {
+                            destination
+                                .id(model.page)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .transition(.opacity.combined(with: .scale(scale: 0.99)))
+                        }
                     }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(SpatialMetrics.spring, value: model.page)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    // 顶部中置悬浮「存储灵动岛」（L3）：零布局位移承接扫描、AI、清理进度与双活待清理卫星徽标。
+                    StorageDynamicIsland()
+                        .padding(.top, 10)
+                        .zIndex(40)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: SpatialMetrics.panelRadius, style: .continuous))
+                .glassSurface(cornerRadius: SpatialMetrics.panelRadius, material: .thinMaterial)
             }
         }
+        .padding(SpatialMetrics.windowInset)
+        .background(.ultraThinMaterial)
         .tint(WorkspaceStyle.accent)
         .modifier(LockPrompt())
         .sheet(isPresented: Binding(
@@ -138,6 +223,8 @@ struct RootView: View {
             AppDelegate.isDiskPageActive = active
         }
         .onAppear {
+            AppDelegate.sharedModel = model
+            model.startBackgroundScheduler()
             AppDelegate.sideButtonHandler = { forward in
                 if forward {
                     model.goForward()
@@ -146,15 +233,9 @@ struct RootView: View {
                 }
             }
         }
-        .task {
-            while !Task.isCancelled {
-                model.checkSchedule()
-                try? await Task.sleep(for: .seconds(60))
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            // 用户可能刚在系统设置里勾完权限：回到前台立刻更新状态，不用等下一次扫描。
             model.refreshFullDiskAccess()
+            model.refreshVolumeInfo()
         }
     }
 

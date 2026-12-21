@@ -503,13 +503,6 @@ struct DiskView: View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 DiskHeader(tree: loadedKey == key ? tree : nil, period: period, width: geo.size.width)
-                DiskStatusBar()
-                DiskToolbar(state: state, period: period, sessions: sessions, width: geo.size.width,
-                            hasTree: tree != nil && loadedKey == key,
-                            expandedAll: state.expansion.mode == .all,
-                            toggleAll: { state.expansion = state.expansion.mode == .all ? DiskExpansion() : DiskExpansion(mode: .all) },
-                            reset: resetFilters)
-                Divider()
                 if model.roots.isEmpty {
                     EmptyState(symbol: "internaldrive", title: "还没有扫描快照", message: "扫描后可在目录树中查看占用和变化。",
                                action: model.isScanning ? nil : ("智能扫描", { model.scan() }))
@@ -523,7 +516,7 @@ struct DiskView: View {
                 }
             }
         }
-        .background(WorkspaceStyle.paper).tint(DiskStyle.accent)
+        .tint(DiskStyle.accent)
         .task(id: key) { await load() }
         .task(id: state.expansion.opened) { await populate() }
         .onChange(of: model.diskSelection) { _, selection in
@@ -549,30 +542,33 @@ struct DiskView: View {
     }
 
     private func content(_ tree: DiskTree, width: CGFloat) -> some View {
-        let panel: CGFloat = state.showInspector ? (width > 1080 ? 306 : 266) : 0
-        let layout = DiskColumns(width: width - panel - 1, compare: state.comparing)
-        let sort = model.diskSortOrder.first ?? DiskSortComparator(.bytes, order: .reverse)
-        let request = ListingRequest(revision: tree.revision, expansion: state.expansion,
-                                     only: state.changesOnly, query: state.query,
-                                     filter: model.diskFilter, sort: sort, verdictRevision: model.verdictRevision)
         let ready = resultKey == loadedKey
         let listing = ready ? result : DiskListing()
         let lines = listing.rows
         let watched = Set(model.watched)
         let selection = model.diskSelection
         let selected = selection.compactMap { listing.rowByID[$0] }
+        let showFloatingInspector = state.showInspector && !selected.isEmpty
+        let panel: CGFloat = width > 1080 ? 316 : 276
+        // 未选中时目录树享受 100% 全幅宽度，按需浮现检查器时不再制造 306px 空列。
+        let layout = DiskColumns(width: width - (showFloatingInspector ? panel + 14 : 0), compare: state.comparing)
+        let sort = model.diskSortOrder.first ?? DiskSortComparator(.bytes, order: .reverse)
+        let request = ListingRequest(revision: tree.revision, expansion: state.expansion,
+                                     only: state.changesOnly, query: state.query,
+                                     filter: model.diskFilter, sort: sort, verdictRevision: model.verdictRevision)
         let currentPeriod = period
         let totalAdded = tree.rootAddedBytes
         let hasPeriod = currentPeriod.from != nil
-        return VStack(spacing: 0) {
-            HStack(spacing: 0) {
+
+        return ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
                 ScrollView(.horizontal, showsIndicators: true) {
                     VStack(spacing: 0) {
                         columns(layout)
-                        Divider()
+                        Divider().opacity(0.45)
                         ScrollViewReader { proxy in
                             ScrollView {
-                                LazyVStack(spacing: 0) {
+                                LazyVStack(spacing: 2) {
                                     ForEach(lines) { line in
                                         VStack(spacing: 0) {
                                             DiskRowContent(line: line, layout: layout, totalAdded: totalAdded, hasPeriod: hasPeriod, only: state.changesOnly,
@@ -590,6 +586,9 @@ struct DiskView: View {
                                         showRemaining(more, layout: layout)
                                     }
                                 }
+                                .padding(.top, 4)
+                                .padding(.bottom, 76)
+                                .animation(SpatialMetrics.snappySpring, value: lines.map(\.id))
                             }
                             .onChange(of: scrollTarget.flatMap { target in
                                 ready && listedRevision == request.revision && listing.rowByID[target] != nil ? target : nil
@@ -611,23 +610,52 @@ struct DiskView: View {
                         }
                     }
                     .frame(width: layout.name + layout.size + layout.share + layout.change + layout.verdict + 32)
-                    .transaction { $0.animation = nil; $0.disablesAnimations = true }
-                }.frame(maxWidth: .infinity)
-                if state.showInspector {
-                    Divider()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.trailing, showFloatingInspector ? panel + 12 : 0)
+                .animation(SpatialMetrics.spring, value: showFloatingInspector)
+            }
+
+            // 底部居中悬浮液态玻璃筛选胶囊（L2.5）
+            FloatingDiskDock(
+                state: state,
+                period: currentPeriod,
+                sessions: sessions,
+                hasTree: true,
+                expandedAll: state.expansion.mode == .all,
+                toggleAll: {
+                    withAnimation(SpatialMetrics.spring) {
+                        state.expansion = state.expansion.mode == .all ? DiskExpansion() : DiskExpansion(mode: .all)
+                    }
+                },
+                reset: resetFilters
+            )
+            .padding(.bottom, 14)
+            .padding(.trailing, showFloatingInspector ? panel + 12 : 0)
+            .animation(SpatialMetrics.spring, value: showFloatingInspector)
+            .zIndex(20)
+
+            // 按需浮现的右侧悬浮毛玻璃检查器（L3）
+            if showFloatingInspector {
+                HStack {
+                    Spacer()
                     InspectorView(selectedRows: selected, period: currentPeriod, totalAdded: totalAdded,
                                   moveSelection: moveSelection,
-                                  locate: { scrollTarget = $0 }, close: { state.showInspector = false })
+                                  locate: { scrollTarget = $0 },
+                                  close: {
+                                      withAnimation(SpatialMetrics.spring) {
+                                          model.diskSelection = []
+                                      }
+                                  })
                         .frame(width: panel)
+                        .padding(.vertical, 10)
+                        .padding(.trailing, 10)
                 }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .zIndex(30)
             }
-            if !model.manualCleanupQueue.isEmpty {
-                Divider()
-                manualQueueBar
-            }
-            Divider()
-            footer(lines.count, tree: tree)
         }
+        .animation(SpatialMetrics.spring, value: showFloatingInspector)
         .task(id: request) { await refreshListing(request) }
     }
 
@@ -812,8 +840,11 @@ struct DiskView: View {
         }
         model.diskSelection = [line.id]
         selectionAnchor = line.id
+        state.showInspector = true
         if name && line.branch {
-            state.expansion.toggle(line)
+            withAnimation(SpatialMetrics.snappySpring) {
+                state.expansion.toggle(line)
+            }
             if !line.open && !period.historical { model.loadGitStatuses(for: line.id) }
         }
     }

@@ -16,47 +16,111 @@ struct AgentPage: View {
             }
             ScrollView {
                 if let advice = model.advice {
-                    HStack(alignment: .top, spacing: 18) {
-                        VStack(spacing: 16) {
-                            WorkspaceCard("本地分析") {
-                                Text(advice.summary).lineSpacing(4)
-                                if !model.patrolText.isEmpty {
-                                    Divider()
-                                    Text(verbatim: model.patrolText).textSelection(.enabled).lineSpacing(4)
+                    VStack(spacing: 18) {
+                        // 顶部 Apple Intelligence 归因摘要玻璃卡
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 10) {
+                                AppleIconBadge(symbol: "sparkles", colors: [.purple, WorkspaceStyle.accent], size: 30)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("本地零上传归因摘要 · 快照 #\(advice.session.id)")
+                                        .font(.system(size: 14, weight: .bold))
+                                    Text("基于本机 SQLite 快照视图实时计算，外部模型默认关闭")
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
-                                if let error = model.patrolError { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+                                Spacer()
                                 Button(model.patrolBusy ? "分析中…" : "发送摘要给 " + model.config.ai.backendTitle) {
                                     model.askAgent()
-                                }.disabled(model.patrolBusy)
-                                Text("仅发送编号、常见目录类别、容量变化、清理统计和你填写的偏好。可在右侧预览提示词。")
-                                    .font(.callout).foregroundStyle(.secondary)
-                            }
-                            WorkspaceCard("清理习惯") {
-                                if let run = advice.runID {
-                                    Text("最近一次清理 #\(run)")
-                                } else { Text("还没有已结束的清理。").foregroundStyle(.secondary) }
-                                ForEach(advice.evidence.filter { $0.count != nil }.sorted { ($0.count ?? 0) > ($1.count ?? 0) }.prefix(5)) { row in
-                                    item(row, reason: false)
                                 }
-                                Button("全部记录") { model.navigate(page: .history) }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(model.patrolBusy)
+                            }
+                            Text(advice.summary)
+                                .font(.system(size: 13.5))
+                                .lineSpacing(4)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !model.patrolText.isEmpty {
+                                Divider().opacity(0.45)
+                                Text(verbatim: model.patrolText)
+                                    .textSelection(.enabled)
+                                    .lineSpacing(4)
+                            }
+                            if let error = model.patrolError {
+                                Text(error).foregroundStyle(.red).textSelection(.enabled)
                             }
                         }
-                        VStack(spacing: 16) {
-                            WorkspaceCard("值得查看") {
-                                if advice.suggestions.isEmpty { Text("没有符合条件的记录").foregroundStyle(.secondary) }
-                                ForEach(advice.suggestions) { item($0, reason: true) }
-                                Text("建议仅供查看。所有清理均需手动确认。").foregroundStyle(.secondary)
-                            }
-                            WorkspaceCard("分析依据") {
-                                ForEach(advice.queries.indices, id: \.self) { i in
-                                    DisclosureGroup(CLIPage.display(advice.queries[i])) {
-                                        output(advice.outputs[i])
-                                    }.font(.callout.monospaced())
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            LinearGradient(
+                                colors: [WorkspaceStyle.indigo.opacity(0.14), WorkspaceStyle.accent.opacity(0.06)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: RoundedRectangle(cornerRadius: SpatialMetrics.cardRadius, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: SpatialMetrics.cardRadius, style: .continuous)
+                                .strokeBorder(WorkspaceStyle.indigo.opacity(0.30), lineWidth: 0.75)
+                        )
+
+                        // Inset Grouped 发现与清理习惯分组列表
+                        HStack(alignment: .top, spacing: 18) {
+                            AppleGroupedSection(title: "值得优先查看", trailing: "所有清理均需手动确认") {
+                                if advice.suggestions.isEmpty {
+                                    Text("没有符合条件的记录")
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(16)
+                                } else {
+                                    ForEach(Array(advice.suggestions.enumerated()), id: \.element.id) { idx, row in
+                                        if idx > 0 { Divider().padding(.leading, 54).opacity(0.5) }
+                                        groupedItem(row, reason: true, symbol: "arrow.up.right.circle.fill", colors: [.orange, .pink])
+                                    }
                                 }
-                                DisclosureGroup("预览完整提示词") { output(advice.prompt) }
+                            }
+
+                            VStack(spacing: 16) {
+                                AppleGroupedSection(title: "清理习惯", trailing: advice.runID.map { "最近批次 #\($0)" }) {
+                                    let habitRows = advice.evidence.filter { $0.count != nil }.sorted { ($0.count ?? 0) > ($1.count ?? 0) }.prefix(5)
+                                    if habitRows.isEmpty {
+                                        Text("还没有已结束的清理记录。")
+                                            .foregroundStyle(.secondary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(16)
+                                    } else {
+                                        ForEach(Array(habitRows.enumerated()), id: \.element.id) { idx, row in
+                                            if idx > 0 { Divider().padding(.leading, 54).opacity(0.5) }
+                                            groupedItem(row, reason: false, symbol: "clock.arrow.circlepath", colors: [.blue, .cyan])
+                                        }
+                                    }
+                                    Divider().opacity(0.45)
+                                    HStack {
+                                        Spacer()
+                                        Button("查看全部记录") { model.navigate(page: .history) }
+                                            .buttonStyle(.borderless)
+                                            .foregroundStyle(WorkspaceStyle.accent)
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                }
+
+                                AppleGroupedSection(title: "透明分析依据") {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ForEach(advice.queries.indices, id: \.self) { i in
+                                            DisclosureGroup(CLIPage.display(advice.queries[i])) {
+                                                output(advice.outputs[i])
+                                            }
+                                            .font(.callout.monospaced())
+                                        }
+                                        DisclosureGroup("预览完整脱敏提示词") { output(advice.prompt) }
+                                    }
+                                    .padding(16)
+                                }
                             }
                         }
-                    }.padding(22)
+                    }
+                    .padding(22)
                 } else {
                     ContentUnavailableView {
                         Label(model.latestSession == nil ? "需要一份快照" : "整盘分析", systemImage: "sparkles")
@@ -74,16 +138,32 @@ struct AgentPage: View {
         }.frame(height: 230)
     }
 
-    private func item(_ row: DiskAdvice.Evidence, reason: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(verbatim: PathUtil.display(row.path)).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(row.path)
-                Spacer()
-                Button("定位") { model.reveal(inDisk: row.path) }
+    private func groupedItem(_ row: DiskAdvice.Evidence, reason: Bool, symbol: String, colors: [Color]) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            AppleIconBadge(symbol: symbol, colors: colors, size: 26)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(verbatim: PathUtil.display(row.path))
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(row.path)
+                    Spacer(minLength: 6)
+                    Button("定位") { model.reveal(inDisk: row.path) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+                Text(row.basis).font(.caption).foregroundStyle(.secondary)
+                if reason {
+                    Text(row.suggestion)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            Text(row.basis).font(.callout).foregroundStyle(.secondary)
-            if reason { Text(row.suggestion).font(.callout) }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 }
 

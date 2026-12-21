@@ -23,16 +23,27 @@ struct InspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 11) {
-                Text("目录详情").fontWeight(.semibold)
+            HStack(spacing: 9) {
+                Text("目录详情").font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Button("定位") { locate(focusPath) }.disabled(focusRow == nil).foregroundStyle(DiskStyle.accent)
+                Button("定位") { locate(focusPath) }
+                    .disabled(focusRow == nil)
+                    .foregroundStyle(DiskStyle.accent)
                 Button { move(-1) } label: { Image(systemName: "chevron.up") }.help("上一项")
                 Button { move(1) } label: { Image(systemName: "chevron.down") }.help("下一项")
-                Button(action: close) { Image(systemName: "xmark") }.help("关闭详情")
-            }.font(.system(size: 12)).buttonStyle(.plain).padding(.horizontal, 15)
-                .frame(height: 33).background(.secondary.opacity(0.05))
-            Divider()
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                        .background(Color.primary.opacity(0.07), in: Circle())
+                }
+                .help("关闭详情")
+            }
+            .font(.system(size: 12))
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            Divider().opacity(0.45)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if selectedRows.count > 1 {
@@ -50,18 +61,27 @@ struct InspectorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let row = focusRow, !period.historical, !row.removed {
-                Divider()
-                HStack(spacing: 6) {
-                    Button("在 Finder 中显示") { model.reveal(row.path) }
-                        .controlSize(.small)
-                    Button("复制路径") { model.copy(row.path) }
-                        .controlSize(.small)
-                    Spacer()
+                Divider().opacity(0.45)
+                HStack(spacing: 8) {
+                    Button {
+                        model.reveal(row.path)
+                    } label: {
+                        Label("Finder 显示", systemImage: "folder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+                    Button {
+                        model.copy(row.path)
+                    } label: {
+                        Label("复制路径", systemImage: "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
                 }
                 .padding(12)
             }
         }
-        .background(WorkspaceStyle.paper)
+        .glassSurface(cornerRadius: SpatialMetrics.panelRadius, material: .thickMaterial, elevated: true)
         .task(id: "\(focusPath)|\(model.runs.first?.id ?? 0)|\(period.to?.id ?? 0)") {
             expanded = false
             history = []
@@ -163,14 +183,27 @@ struct InspectorView: View {
                 let permanent = ProtectedPaths.permanentLock(row.path)
                 Button { model.toggleLock(row.path) } label: {
                     Image(systemName: locked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(locked ? WorkspaceStyle.accent : Color.secondary)
-                }.buttonStyle(.plain).help(permanent ? "永久保护此目录，子项可单独管理" : (locked ? "解除保护" : "添加保护锁，阻止修改和删除"))
-                    .disabled(permanent || model.lockBusy || model.isCleaning)
+                        .frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .help(permanent ? "永久保护此目录，子项可单独管理" : (locked ? "解除保护" : "添加保护锁，阻止修改和删除"))
+                .disabled(permanent || model.lockBusy || model.isCleaning)
             }
             let watched = model.isWatched(row.path)
             Button { model.toggleWatch(row.path) } label: {
-                Image(systemName: watched ? "star.fill" : "star").foregroundStyle(watched ? Color.orange : Color.secondary)
-            }.buttonStyle(.plain).help(watched ? "取消关注" : "加入我的关注")
+                Image(systemName: watched ? "star.fill" : "star")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(watched ? Color.orange : Color.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(Color.primary.opacity(0.06), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+            .help(watched ? "取消关注" : "加入我的关注")
         }.padding(.top, 6)
         Text(row.path).font(.system(size: 11)).foregroundStyle(.secondary)
             .lineLimit(2).truncationMode(.middle).textSelection(.enabled).help(row.path)
@@ -546,7 +579,11 @@ private struct InspectorCard<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.cardSurface, in: RoundedRectangle(cornerRadius: 10))
+        .padding(11)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: SpatialMetrics.innerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: SpatialMetrics.innerRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+        )
     }
 }

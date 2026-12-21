@@ -201,6 +201,30 @@ final class AppModel {
     var toast: String?
     var hasFullDiskAccess = Permissions.hasFullDiskAccess
 
+    /// 关闭主窗口后是否在顶部状态栏后台驻留（默认开启，保障凌晨 03:00 定时巡检与实时监控）。
+    var keepRunningInMenuBar: Bool = UserDefaults.standard.object(forKey: "keepRunningInMenuBar") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(keepRunningInMenuBar, forKey: "keepRunningInMenuBar")
+        }
+    }
+    var mainWindowVisible = true
+    @ObservationIgnored private var backgroundSchedulerTask: Task<Void, Never>?
+
+    func startBackgroundScheduler() {
+        guard backgroundSchedulerTask == nil else { return }
+        backgroundSchedulerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                self?.refreshVolumeInfo()
+                self?.checkSchedule()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    func refreshVolumeInfo() {
+        volume = VolumeInfo.of(primaryRoot ?? PathUtil.home)
+    }
+
     init(paths: AppPaths = AppPaths()) {
         do {
             let engine = try Engine(paths: paths)

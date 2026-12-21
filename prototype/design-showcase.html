@@ -1,0 +1,3023 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MyStorageManager · 灵动岛与液态玻璃核心设计展示</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #070911;
+    --bg-elev: rgba(255, 255, 255, 0.045);
+    --bg-elev-2: rgba(255, 255, 255, 0.075);
+    --border: rgba(255, 255, 255, 0.11);
+    --rim: inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
+    --ink: rgba(255, 255, 255, 0.94);
+    --ink-2: rgba(255, 255, 255, 0.64);
+    --ink-3: rgba(255, 255, 255, 0.42);
+    --blue: #0a84ff;
+    --cyan: #64d2ff;
+    --indigo: #818cf8;
+    --purple: #a855f7;
+    --green: #30d158;
+    --orange: #ff9f0a;
+    --red: #ff453a;
+    --pink: #ff375f;
+    --spring: cubic-bezier(0.28, 1.18, 0.38, 1);
+    --ease: cubic-bezier(0.25, 0.85, 0.3, 1);
+  }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.55;
+    overflow-x: hidden;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; border: none; background: none; }
+  .tnum { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+
+  /* ── Ambient Mesh Background ── */
+  .page-mesh {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 65% 45% at 18% 8%, rgba(56, 189, 248, 0.18), transparent 65%),
+      radial-gradient(ellipse 55% 48% at 84% 12%, rgba(139, 92, 246, 0.22), transparent 64%),
+      radial-gradient(ellipse 60% 45% at 50% 92%, rgba(16, 185, 129, 0.12), transparent 62%),
+      #070911;
+  }
+
+  /* ── Floating Top Navigation Island ── */
+  .site-nav-wrap {
+    position: sticky;
+    top: 14px;
+    z-index: 100;
+    display: flex;
+    justify-content: center;
+    padding: 0 16px;
+    pointer-events: none;
+  }
+  .site-nav {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 999px;
+    background: rgba(14, 16, 24, 0.78);
+    backdrop-filter: blur(32px) saturate(200%);
+    -webkit-backdrop-filter: blur(32px) saturate(200%);
+    border: 0.5px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), inset 0 0.5px 0 rgba(255, 255, 255, 0.26);
+  }
+  .site-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px 4px 6px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .site-brand-ico {
+    width: 24px; height: 24px; border-radius: 7px;
+    background: linear-gradient(145deg, #6366f1, #38bdf8);
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.5);
+  }
+  .site-nav a {
+    text-decoration: none;
+    color: var(--ink-2);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 999px;
+    transition: background 0.18s, color 0.18s;
+  }
+  .site-nav a:hover { background: rgba(255,255,255,0.09); color: var(--ink); }
+  .site-nav a.cta {
+    background: var(--blue);
+    color: #fff;
+    font-weight: 600;
+  }
+  .site-nav a.cta:hover { background: #2693ff; }
+
+  /* ── Layout Container ── */
+  .container {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+
+  /* ── Hero Section ── */
+  .hero {
+    padding: 72px 0 56px;
+    text-align: center;
+  }
+  .hero-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 14px;
+    border-radius: 999px;
+    background: rgba(129, 140, 248, 0.14);
+    border: 0.5px solid rgba(129, 140, 248, 0.35);
+    color: #c7d2fe;
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 20px;
+  }
+  .hero h1 {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+    font-size: clamp(34px, 5vw, 56px);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.12;
+    background: linear-gradient(180deg, #ffffff 10%, rgba(255, 255, 255, 0.68) 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-bottom: 18px;
+  }
+  .hero p {
+    max-width: 680px;
+    margin: 0 auto 30px;
+    font-size: 16px;
+    color: var(--ink-2);
+    line-height: 1.65;
+  }
+  .hero-metrics {
+    display: inline-grid;
+    grid-template-columns: repeat(4, minmax(130px, 1fr));
+    gap: 12px;
+    max-width: 760px;
+    width: 100%;
+  }
+  .hero-stat {
+    padding: 14px 16px;
+    border-radius: 16px;
+    background: var(--bg-elev);
+    border: 0.5px solid var(--border);
+    box-shadow: var(--rim);
+    backdrop-filter: blur(20px);
+  }
+  .hero-stat .num {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    color: #fff;
+  }
+  .hero-stat .lbl {
+    font-size: 11.5px;
+    color: var(--ink-2);
+    margin-top: 2px;
+  }
+
+  /* ── Section Header ── */
+  .sec-head {
+    margin: 56px 0 24px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .sec-kicker {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--cyan);
+    margin-bottom: 6px;
+  }
+  .sec-title {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+  }
+  .sec-desc {
+    color: var(--ink-2);
+    font-size: 14px;
+    max-width: 520px;
+  }
+
+  /* ── 6-Principle Interactive Bento Grid ── */
+  .bento-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 16px;
+  }
+  @media (max-width: 960px) {
+    .bento-grid { grid-template-columns: 1fr; }
+    .hero-metrics { grid-template-columns: repeat(2, 1fr); }
+  }
+  .p-card {
+    border-radius: 24px;
+    padding: 22px;
+    background: rgba(18, 21, 32, 0.65);
+    backdrop-filter: blur(28px) saturate(170%);
+    -webkit-backdrop-filter: blur(28px) saturate(170%);
+    border: 0.5px solid var(--border);
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.35), var(--rim);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .p-card-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .p-num {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--cyan);
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(100, 210, 255, 0.12);
+    border: 0.5px solid rgba(100, 210, 255, 0.28);
+  }
+  .p-card h3 {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin-bottom: 4px;
+  }
+  .p-card .sub {
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .p-lab {
+    border-radius: 16px; /* 24 - 8 visual inner nesting */
+    background: rgba(0, 0, 0, 0.34);
+    border: 0.5px solid rgba(255, 255, 255, 0.08);
+    padding: 16px;
+    min-height: 218px;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .p-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .spec-chip {
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 0.5px solid rgba(255, 255, 255, 0.09);
+    font-size: 11px;
+    color: rgba(255,255,255,0.78);
+  }
+
+  /* Lab Controls */
+  .lab-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .lab-bar input[type="range"] {
+    accent-color: var(--blue);
+    cursor: pointer;
+  }
+  .pill-switch {
+    display: inline-flex;
+    background: rgba(255,255,255,0.07);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .pill-switch button {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-2);
+    transition: all 0.2s;
+  }
+  .pill-switch button.active {
+    background: var(--blue);
+    color: #fff;
+  }
+
+  /* Lab 1: Z-Axis 3D Layer Stack */
+  .z-scene {
+    height: 180px;
+    perspective: 900px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .z-stack {
+    position: relative;
+    width: 280px;
+    height: 148px;
+    transform-style: preserve-3d;
+    transition: transform 0.35s var(--ease);
+  }
+  .z-plane {
+    position: absolute;
+    inset: 0;
+    border-radius: 14px;
+    transition: transform 0.35s var(--ease);
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 7px 10px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+  .z-l0 {
+    background: radial-gradient(circle at 25% 30%, #38bdf8, #6366f1 55%, #0f172a);
+    border: 1px solid rgba(255,255,255,0.18);
+  }
+  .z-l1 {
+    background: rgba(18, 22, 34, 0.72);
+    border: 1px solid rgba(255,255,255,0.18);
+    backdrop-filter: blur(8px);
+  }
+  .z-l2 {
+    inset: 8px auto 8px 8px;
+    width: 72px;
+    border-radius: 10px;
+    background: rgba(99, 102, 241, 0.38);
+    border: 1px solid rgba(165, 180, 252, 0.55);
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  .z-l3-island {
+    inset: 10px auto auto 98px;
+    width: 116px;
+    height: 24px;
+    border-radius: 999px;
+    background: rgba(8, 10, 14, 0.92);
+    border: 1px solid rgba(100, 210, 255, 0.7);
+    box-shadow: 0 8px 20px rgba(0,0,0,0.5);
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    color: var(--cyan);
+  }
+  .z-l3-insp {
+    inset: 8px 8px 8px auto;
+    width: 74px;
+    border-radius: 10px;
+    background: rgba(255, 159, 10, 0.25);
+    border: 1px solid rgba(255, 159, 10, 0.65);
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    color: #ffd60a;
+  }
+
+  /* Lab 2: Glass Optical Lab */
+  .glass-stage {
+    position: relative;
+    height: 164px;
+    border-radius: 12px;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 20% 25%, #38bdf8 0%, transparent 45%),
+      radial-gradient(circle at 80% 30%, #f43f5e 0%, transparent 48%),
+      radial-gradient(circle at 50% 85%, #a855f7 0%, transparent 50%),
+      #0c1222;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .glass-bg-rows {
+    position: absolute;
+    inset: 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0.85;
+  }
+  .glass-bg-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.1);
+  }
+  .glass-lens {
+    position: relative;
+    z-index: 2;
+    width: 240px;
+    padding: 14px 16px;
+    border-radius: 16px;
+    background: rgba(20, 22, 34, 0.44);
+    border: 0.5px solid rgba(255, 255, 255, 0.24);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+    text-align: left;
+  }
+
+  /* Lab 3: Typography Tabular vs Proportional */
+  .typo-demo {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .typo-box {
+    border-radius: 12px;
+    padding: 12px;
+    background: rgba(255,255,255,0.05);
+    border: 0.5px solid rgba(255,255,255,0.09);
+  }
+  .typo-counter {
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin: 6px 0 4px;
+    white-space: nowrap;
+  }
+  .typo-counter.prop { font-variant-numeric: proportional-nums; color: var(--orange); }
+  .typo-counter.tab { font-variant-numeric: tabular-nums; color: var(--green); }
+
+  /* Lab 4: Concentric Corner Calculator */
+  .conc-stage {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    align-items: center;
+  }
+  .conc-outer {
+    height: 136px;
+    background: linear-gradient(145deg, rgba(10, 132, 255, 0.32), rgba(129, 140, 248, 0.24));
+    border: 1.5px solid rgba(100, 210, 255, 0.55);
+    display: flex;
+    transition: all 0.15s ease;
+  }
+  .conc-inner {
+    flex: 1;
+    background: rgba(10, 14, 24, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 8px;
+    transition: all 0.15s ease;
+  }
+  .conc-bad {
+    background: linear-gradient(145deg, rgba(255, 69, 58, 0.24), rgba(255, 159, 10, 0.18));
+    border-color: rgba(255, 69, 58, 0.5);
+  }
+
+  /* Lab 5: Dynamic Island Spring Playground */
+  .mini-di-stage {
+    height: 158px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding-top: 8px;
+    position: relative;
+  }
+  .mini-di-anchor {
+    display: flex;
+    align-items: center;
+    gap: 0px;
+    transition: gap 0.44s var(--spring);
+  }
+  .mini-di-anchor.split { gap: 10px; }
+  .mini-di-pill {
+    background: #090b10;
+    border: 0.5px solid rgba(255,255,255,0.2);
+    box-shadow: 0 12px 32px rgba(0,0,0,0.6), inset 0 0.5px 0 rgba(255,255,255,0.3);
+    border-radius: 999px;
+    width: 210px;
+    height: 36px;
+    padding: 0 13px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    overflow: hidden;
+    transition: width 0.46s var(--spring), height 0.46s var(--spring), border-radius 0.42s var(--spring), border-color 0.3s;
+  }
+  .mini-di-pill.scan { width: 270px; border-color: rgba(100,210,255,0.45); }
+  .mini-di-pill.expanded {
+    width: 390px;
+    height: 112px;
+    border-radius: 26px;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: space-between;
+    padding: 12px 15px;
+  }
+  .mini-di-pill.done { width: 254px; border-color: rgba(48,209,88,0.55); }
+  .mini-di-sat {
+    height: 36px;
+    max-width: 0;
+    opacity: 0;
+    padding: 0;
+    transform: scale(0.55) translateX(-18px);
+    border-radius: 999px;
+    background: #090b10;
+    border: 0.5px solid rgba(255, 159, 10, 0.6);
+    box-shadow: 0 10px 26px rgba(0,0,0,0.5);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #ffd60a;
+    white-space: nowrap;
+    overflow: hidden;
+    transition: max-width 0.46s var(--spring), opacity 0.25s, transform 0.46s var(--spring), padding 0.4s var(--spring);
+  }
+  .mini-di-anchor.split .mini-di-sat {
+    max-width: 150px;
+    opacity: 1;
+    padding: 0 12px;
+    transform: scale(1) translateX(0);
+  }
+
+  /* Lab 6: Before vs After Mental Model */
+  .ba-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .ba-col {
+    border-radius: 12px;
+    padding: 11px 12px;
+    font-size: 12px;
+  }
+  .ba-old {
+    background: rgba(255, 69, 58, 0.08);
+    border: 0.5px solid rgba(255, 69, 58, 0.26);
+  }
+  .ba-new {
+    background: rgba(48, 209, 88, 0.09);
+    border: 0.5px solid rgba(48, 209, 88, 0.3);
+  }
+  .ba-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 0;
+    border-bottom: 0.5px solid rgba(255,255,255,0.07);
+    font-size: 11.5px;
+  }
+  .ba-row:last-child { border-bottom: none; }
+
+  /* ═══════════════════════════════════════════════════════════════════
+     SECTION 2: FULL-SIZE INTERACTIVE MACOS PROTOTYPE
+     ═══════════════════════════════════════════════════════════════════ */
+  .proto-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    margin-bottom: 14px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 0.5px solid var(--border);
+    box-shadow: var(--rim);
+  }
+  .ctrl-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .ctrl-label { font-size: 11.5px; font-weight: 600; color: var(--ink-3); margin-right: 4px; }
+  .ctrl-btn {
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--ink-2);
+    border: 0.5px solid transparent;
+    transition: all 0.2s var(--ease);
+  }
+  .ctrl-btn:hover { background: rgba(255, 255, 255, 0.13); color: #fff; }
+  .ctrl-btn.active { background: var(--blue); color: #fff; font-weight: 600; }
+  .ctrl-btn.xray-btn.active { background: var(--pink); color: #fff; }
+
+  .mac-stage {
+    position: relative;
+    width: 100%;
+    padding: 26px;
+    border-radius: 26px;
+    overflow: hidden;
+    transition: background 0.5s ease;
+    box-shadow: 0 32px 84px rgba(0,0,0,0.55);
+    user-select: none;
+  }
+  .mac-stage.wp-aurora {
+    background:
+      radial-gradient(ellipse 68% 58% at 18% 20%, rgba(56, 189, 248, 0.72), transparent 65%),
+      radial-gradient(ellipse 60% 62% at 84% 18%, rgba(139, 92, 246, 0.78), transparent 64%),
+      radial-gradient(ellipse 75% 55% at 52% 92%, rgba(16, 185, 129, 0.58), transparent 62%),
+      radial-gradient(ellipse 45% 45% at 76% 68%, rgba(236, 72, 153, 0.42), transparent 60%),
+      linear-gradient(145deg, #090d1f 0%, #101935 45%, #0c1f2e 100%);
+  }
+  .mac-stage.wp-sunset {
+    background:
+      radial-gradient(ellipse 65% 60% at 22% 16%, rgba(251, 146, 60, 0.84), transparent 62%),
+      radial-gradient(ellipse 60% 65% at 82% 24%, rgba(244, 63, 94, 0.78), transparent 64%),
+      radial-gradient(ellipse 70% 55% at 45% 88%, rgba(99, 102, 241, 0.72), transparent 66%),
+      linear-gradient(155deg, #1b1026 0%, #2d1436 50%, #141736 100%);
+  }
+  .mac-stage.wp-ocean {
+    background:
+      radial-gradient(ellipse 70% 62% at 25% 24%, rgba(96, 165, 250, 0.78), transparent 62%),
+      radial-gradient(ellipse 62% 60% at 80% 78%, rgba(45, 212, 191, 0.72), transparent 64%),
+      radial-gradient(ellipse 55% 50% at 75% 15%, rgba(192, 132, 252, 0.55), transparent 60%),
+      linear-gradient(145deg, #dbeafe 0%, #bfdbfe 48%, #c7d2fe 100%);
+  }
+
+  .mac-stage.theme-dark {
+    --win-bg: rgba(18, 20, 28, 0.64);
+    --win-border: rgba(255, 255, 255, 0.16);
+    --win-rim: rgba(255, 255, 255, 0.28);
+    --sidebar-bg: rgba(26, 28, 40, 0.52);
+    --sidebar-border: rgba(255, 255, 255, 0.12);
+    --stage-bg: rgba(15, 17, 24, 0.34);
+    --surface: rgba(255, 255, 255, 0.065);
+    --surface-hover: rgba(255, 255, 255, 0.11);
+    --surface-active: rgba(10, 132, 255, 0.24);
+    --glass-float: rgba(20, 22, 32, 0.86);
+    --glass-card: rgba(255, 255, 255, 0.065);
+    --glass-border: rgba(255, 255, 255, 0.13);
+    --glass-rim: inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
+    --m-ink: rgba(255, 255, 255, 0.94);
+    --m-ink-2: rgba(255, 255, 255, 0.64);
+    --m-ink-3: rgba(255, 255, 255, 0.42);
+    --hairline: rgba(255, 255, 255, 0.08);
+    --accent-blue: #0a84ff;
+    --accent-indigo: #7d7aff;
+    --accent-green: #30d158;
+    --accent-orange: #ff9f0a;
+    --accent-red: #ff453a;
+    --shadow-win: 0 32px 80px rgba(0, 0, 0, 0.58), 0 4px 18px rgba(0, 0, 0, 0.3);
+    --shadow-float: 0 18px 44px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
+  }
+  .mac-stage.theme-light {
+    --win-bg: rgba(248, 250, 255, 0.70);
+    --win-border: rgba(255, 255, 255, 0.75);
+    --win-rim: rgba(255, 255, 255, 0.95);
+    --sidebar-bg: rgba(255, 255, 255, 0.52);
+    --sidebar-border: rgba(255, 255, 255, 0.7);
+    --stage-bg: rgba(255, 255, 255, 0.45);
+    --surface: rgba(0, 0, 0, 0.04);
+    --surface-hover: rgba(0, 0, 0, 0.072);
+    --surface-active: rgba(0, 122, 255, 0.14);
+    --glass-float: rgba(252, 253, 255, 0.88);
+    --glass-card: rgba(255, 255, 255, 0.62);
+    --glass-border: rgba(0, 0, 0, 0.08);
+    --glass-rim: inset 0 0.5px 0 rgba(255, 255, 255, 0.95);
+    --m-ink: rgba(20, 22, 28, 0.92);
+    --m-ink-2: rgba(20, 22, 28, 0.58);
+    --m-ink-3: rgba(20, 22, 28, 0.38);
+    --hairline: rgba(0, 0, 0, 0.065);
+    --accent-blue: #007aff;
+    --accent-indigo: #5856d6;
+    --accent-green: #248a3d;
+    --accent-orange: #d97706;
+    --accent-red: #d70015;
+    --shadow-win: 0 28px 68px rgba(15, 23, 42, 0.26), 0 4px 16px rgba(15, 23, 42, 0.12);
+    --shadow-float: 0 14px 36px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.08);
+  }
+
+  .mac-window {
+    position: relative;
+    height: 740px;
+    border-radius: 24px;
+    background: var(--win-bg);
+    backdrop-filter: blur(42px) saturate(200%);
+    -webkit-backdrop-filter: blur(42px) saturate(200%);
+    border: 1px solid var(--win-border);
+    box-shadow: var(--shadow-win), inset 0 1px 0 var(--win-rim);
+    color: var(--m-ink);
+    display: flex;
+    padding: 8px;
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  /* Sidebar (Proper vertical spacing + Sliding Liquid Glass Active Indicator) */
+  .glass-sidebar {
+    width: 214px;
+    flex-shrink: 0;
+    border-radius: 16px;
+    background: var(--sidebar-bg);
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    border: 1px solid var(--sidebar-border);
+    box-shadow: var(--glass-rim);
+    padding: 12px 10px 10px;
+    display: flex;
+    flex-direction: column;
+    z-index: 20;
+  }
+  .traffic-row { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 14px; }
+  .traffic-lights { display: flex; gap: 7px; }
+  .tl { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.2); transition: transform 0.15s; }
+  .tl:hover { transform: scale(1.12); }
+  .tl.red { background: #ff5f57; } .tl.yellow { background: #febc2e; } .tl.green { background: #28c840; }
+  .app-badge-ver { font-size: 10.5px; font-weight: 600; color: var(--m-ink-3); padding: 2px 7px; border-radius: 999px; background: var(--surface); }
+  .brand-row { display: flex; align-items: center; gap: 9px; padding: 2px 6px 12px; }
+  .brand-icon {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(145deg, #6366f1, #38bdf8);
+    display: flex; align-items: center; justify-content: center; color: #fff;
+    box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35), inset 0 0.5px 0 rgba(255,255,255,0.45);
+  }
+  .brand-name { font-size: 14px; font-weight: 700; letter-spacing: -0.025em; }
+  .nav-list {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .nav-slider {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--surface-active);
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.24), 0 2px 10px rgba(10, 132, 255, 0.16);
+    pointer-events: none;
+    z-index: 0;
+    transition: transform 0.38s var(--spring), height 0.3s var(--ease), opacity 0.2s;
+  }
+  .nav-section {
+    font-size: 10.5px; font-weight: 600; color: var(--m-ink-3);
+    padding: 10px 10px 3px; letter-spacing: 0.04em;
+    position: relative; z-index: 1;
+  }
+  .nav-section:first-of-type { padding-top: 4px; }
+  .nav-item {
+    position: relative; z-index: 1;
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 8.5px 11px; border-radius: 10px; font-size: 13px; font-weight: 500;
+    color: var(--m-ink-2); transition: color 0.2s ease, background 0.18s ease, transform 0.14s ease;
+    text-align: left;
+  }
+  .nav-item:hover:not(.active) { background: var(--surface); color: var(--m-ink); }
+  .nav-item:active { transform: scale(0.975); }
+  .nav-item.active {
+    color: var(--accent-blue); font-weight: 600;
+    background: transparent; /* Highlight rendered by gliding .nav-slider */
+  }
+  .mac-stage.theme-dark .nav-item.active { color: #ffffff; }
+  .nav-item svg { width: 15px; height: 15px; flex-shrink: 0; opacity: 0.85; transition: opacity 0.2s, color 0.2s; }
+  .nav-item.active svg { opacity: 1; color: var(--accent-blue); }
+  .nav-pill {
+    margin-left: auto; font-size: 10.5px; font-weight: 600;
+    padding: 1.5px 7px; border-radius: 999px; background: var(--surface); color: var(--m-ink-2);
+  }
+  .nav-pill.orange { background: rgba(255, 159, 10, 0.2); color: var(--accent-orange); }
+  .sidebar-spacer { flex: 1; }
+  .patrol-mini {
+    border-radius: 10px; padding: 11px;
+    background: linear-gradient(145deg, rgba(99, 102, 241, 0.16), rgba(56, 189, 248, 0.08));
+    border: 1px solid rgba(125, 122, 255, 0.28);
+    box-shadow: var(--glass-rim); cursor: pointer; transition: transform 0.2s var(--ease), border-color 0.2s;
+  }
+  .patrol-mini:hover { transform: translateY(-1px); border-color: rgba(125, 122, 255, 0.55); }
+  .patrol-mini-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .patrol-orb {
+    width: 26px; height: 26px; border-radius: 50%;
+    background: linear-gradient(135deg, #a855f7, #3b82f6);
+    display: flex; align-items: center; justify-content: center; color: #fff;
+    box-shadow: 0 0 14px rgba(168, 85, 247, 0.45);
+  }
+  .patrol-meta {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--m-ink-2); margin-top: 7px; padding-top: 7px;
+    border-top: 1px solid var(--hairline);
+  }
+  .live-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent-green);
+    box-shadow: 0 0 8px var(--accent-green); display: inline-block; margin-right: 5px;
+    animation: pulseDot 2.2s infinite;
+  }
+  @keyframes pulseDot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
+
+  /* Main Stage */
+  .main-stage {
+    position: relative; flex: 1; min-width: 0; border-radius: 16px;
+    background: var(--stage-bg); border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-rim); overflow: hidden; display: flex; flex-direction: column;
+  }
+  .top-edge-blur {
+    position: absolute; top: 0; left: 0; right: 0; height: 78px; pointer-events: none; z-index: 25;
+    background: linear-gradient(to bottom, var(--win-bg) 0%, transparent 100%);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    mask-image: linear-gradient(to bottom, black 35%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, black 35%, transparent 100%);
+  }
+
+  /* Dynamic Island */
+  .island-anchor {
+    position: absolute; top: 11px; left: 50%; transform: translateX(-50%);
+    z-index: 40; display: flex; align-items: flex-start; gap: 0px;
+    transition: gap 0.42s var(--spring);
+  }
+  .island-anchor.has-satellite { gap: 10px; }
+  .dynamic-island {
+    position: relative;
+    background: rgba(11, 12, 17, 0.90);
+    backdrop-filter: blur(36px) saturate(210%); -webkit-backdrop-filter: blur(36px) saturate(210%);
+    color: rgba(255, 255, 255, 0.95);
+    border: 0.5px solid rgba(255, 255, 255, 0.17);
+    box-shadow: 0 16px 38px rgba(0,0,0,0.48), 0 2px 8px rgba(0,0,0,0.3), inset 0 0.5px 0 rgba(255,255,255,0.28);
+    border-radius: 22px; width: 320px; min-height: 40px; overflow: hidden; cursor: pointer;
+    transition: width 0.46s var(--spring), border-radius 0.42s var(--spring), box-shadow 0.35s ease, transform 0.22s var(--ease);
+  }
+  .dynamic-island:hover:not(.expanded) { transform: scale(1.018); }
+  .dynamic-island.state-scanning { width: 382px; }
+  .dynamic-island.state-done {
+    width: 356px; border-color: rgba(48, 209, 88, 0.48);
+    box-shadow: 0 16px 38px rgba(16, 185, 129, 0.3), inset 0 0.5px 0 rgba(167, 243, 208, 0.45);
+  }
+  .dynamic-island.expanded {
+    width: 620px; border-radius: 28px; cursor: default;
+    box-shadow: 0 28px 68px rgba(0,0,0,0.6), 0 0 0 0.5px rgba(255,255,255,0.22), inset 0 1px 0 rgba(255,255,255,0.3);
+  }
+  .island-compact { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 14px; gap: 10px; }
+  .island-left, .island-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .ring-wrap { width: 20px; height: 20px; flex-shrink: 0; }
+  .ring-wrap svg { width: 20px; height: 20px; transform: rotate(-90deg); }
+  .island-title { font-size: 12.5px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .island-sub { font-size: 11px; color: rgba(255,255,255,0.58); white-space: nowrap; }
+  .island-metric { font-size: 12px; font-weight: 600; color: #64d2ff; white-space: nowrap; }
+  .island-metric.green { color: #30d158; }
+  .island-metric.orange { color: #ff9f0a; }
+  .wave-bars { display: inline-flex; align-items: center; gap: 2.5px; height: 14px; }
+  .wave-bars span { width: 2.5px; border-radius: 2px; background: linear-gradient(to top, #38bdf8, #a78bfa); animation: wavePulse 0.9s ease-in-out infinite; }
+  .wave-bars span:nth-child(1) { height: 6px; animation-delay: 0s; }
+  .wave-bars span:nth-child(2) { height: 14px; animation-delay: 0.16s; }
+  .wave-bars span:nth-child(3) { height: 9px; animation-delay: 0.32s; }
+  .wave-bars span:nth-child(4) { height: 12px; animation-delay: 0.48s; }
+  @keyframes wavePulse { 0%, 100% { transform: scaleY(0.45); opacity: 0.7; } 50% { transform: scaleY(1); opacity: 1; } }
+
+  .island-satellite {
+    height: 40px; max-width: 0; opacity: 0; transform: scale(0.6) translateX(-16px); padding: 0;
+    border-radius: 999px; background: rgba(11, 12, 17, 0.9);
+    backdrop-filter: blur(36px) saturate(210%); border: 0.5px solid rgba(255, 159, 10, 0.5);
+    box-shadow: 0 12px 28px rgba(0,0,0,0.45), inset 0 0.5px 0 rgba(255,214,10,0.4);
+    color: #fff; display: flex; align-items: center; gap: 7px; overflow: hidden; white-space: nowrap;
+    pointer-events: none; transition: max-width 0.46s var(--spring), opacity 0.28s, transform 0.46s var(--spring), padding 0.4s var(--spring);
+  }
+  .island-anchor.has-satellite .island-satellite {
+    max-width: 200px; opacity: 1; transform: scale(1) translateX(0); padding: 0 13px; pointer-events: auto; cursor: pointer;
+  }
+  .sat-dot { width: 8px; height: 8px; border-radius: 50%; background: #ff9f0a; box-shadow: 0 0 8px rgba(255,159,10,0.8); flex-shrink: 0; }
+
+  .island-expanded-body { padding: 0 14px 14px; display: none; flex-direction: column; gap: 10px; animation: islandFadeIn 0.28s var(--ease); }
+  .dynamic-island.expanded .island-expanded-body { display: flex; }
+  @keyframes islandFadeIn { from { opacity: 0; transform: translateY(-6px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+  .island-card { border-radius: 16px; background: rgba(255,255,255,0.075); border: 0.5px solid rgba(255,255,255,0.11); padding: 12px 14px; }
+  .comp-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; gap: 2px; margin: 8px 0; background: rgba(255,255,255,0.08); }
+  .comp-seg { height: 100%; border-radius: 2px; cursor: pointer; transition: opacity 0.18s, transform 0.18s; }
+  .comp-seg:hover { opacity: 0.85; transform: scaleY(1.22); }
+  .comp-legend { display: flex; flex-wrap: wrap; gap: 11px; font-size: 11.5px; color: rgba(255,255,255,0.74); }
+  .comp-legend span { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+  .comp-legend i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .island-grid-2 { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 10px; }
+  .island-btn { padding: 7px 13px; border-radius: 999px; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; transition: transform 0.16s, background 0.18s; }
+  .island-btn:active { transform: scale(0.95); }
+  .island-btn.primary { background: #0a84ff; color: #fff; }
+  .island-btn.orange { background: #ff9f0a; color: #111; }
+  .island-btn.ghost { background: rgba(255,255,255,0.12); color: #fff; }
+
+  /* Views with Smooth Apple Spatial Crossfade + Scale Transition */
+  .view-pane {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+    pointer-events: none;
+    transition: opacity 0.24s ease, transform 0.4s var(--spring);
+    will-change: opacity, transform;
+  }
+  .view-pane.active {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+    z-index: 2;
+  }
+  .stage-header-flank {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 15px 18px 8px; min-height: 60px; z-index: 26; pointer-events: none;
+  }
+  .stage-header-flank > * { pointer-events: auto; }
+  .crumb-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+    background: var(--surface); border: 0.5px solid var(--glass-border); font-size: 12.5px; font-weight: 600;
+  }
+  .crumb-pill .dim { color: var(--m-ink-2); font-weight: 500; }
+  .icon-glass-btn {
+    height: 31px; padding: 0 11px; border-radius: 999px; background: var(--surface);
+    border: 0.5px solid var(--glass-border); box-shadow: var(--glass-rim);
+    font-size: 12px; font-weight: 500; color: var(--m-ink);
+    display: inline-flex; align-items: center; gap: 5px; transition: background 0.18s, transform 0.15s;
+    white-space: nowrap;
+  }
+  .icon-glass-btn:hover { background: var(--surface-hover); }
+  .icon-glass-btn:active { transform: scale(0.96); }
+  .icon-glass-btn.accent { background: var(--accent-blue); color: #fff; border-color: transparent; }
+
+  /* Tree + Smooth DisclosureGroup Unfold Animation */
+  .tree-head {
+    display: grid; grid-template-columns: 1fr 90px 82px 128px 118px; align-items: center;
+    padding: 7px 20px; font-size: 11px; font-weight: 600; color: var(--m-ink-3);
+    border-bottom: 1px solid var(--hairline);
+  }
+  .tree-scroll { flex: 1; overflow-y: auto; padding: 6px 10px 84px; }
+  .tree-node { display: flex; flex-direction: column; }
+  .tree-children-wrap {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: grid-template-rows 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .tree-children-wrap.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .tree-children-inner {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .tree-row {
+    display: grid; grid-template-columns: 1fr 90px 82px 128px 118px; align-items: center;
+    padding: 9.5px 10px; border-radius: 10px; cursor: pointer;
+    transition: background 0.16s, box-shadow 0.16s, transform 0.14s; margin-bottom: 2px;
+  }
+  .tree-row:hover { background: var(--surface); }
+  .tree-row:active { transform: scale(0.996); }
+  .tree-row.selected { background: var(--surface-active); box-shadow: inset 0 0 0 0.5px rgba(10, 132, 255, 0.38); }
+  .cell-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .chev-btn { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--m-ink-3); flex-shrink: 0; transition: transform 0.32s var(--spring), background 0.16s, color 0.16s; }
+  .chev-btn:hover { background: var(--surface-hover); color: var(--m-ink); }
+  .chev-btn.open { transform: rotate(90deg); color: var(--m-ink); }
+  .chev-placeholder { width: 18px; flex-shrink: 0; }
+  .folder-ico { width: 23px; height: 23px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .fname-wrap { min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .fname { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini-tag { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
+  .tag-blue { background: rgba(10, 132, 255, 0.16); color: var(--accent-blue); }
+  .tag-purple { background: rgba(125, 122, 255, 0.18); color: var(--accent-indigo); }
+  .tag-orange { background: rgba(255, 159, 10, 0.18); color: var(--accent-orange); }
+  .tag-red { background: rgba(255, 69, 58, 0.16); color: var(--accent-red); }
+  .tag-green { background: rgba(48, 209, 88, 0.16); color: var(--accent-green); }
+  .tag-muted { background: var(--surface); color: var(--m-ink-2); }
+  .cell-size { font-weight: 600; font-size: 13px; }
+  .share-bar-wrap { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--m-ink-2); }
+  .share-track { width: 32px; height: 4px; border-radius: 99px; background: var(--surface-hover); overflow: hidden; }
+  .share-fill { height: 100%; border-radius: 99px; background: var(--accent-blue); }
+  .cell-delta { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+  .delta-up { color: var(--accent-orange); } .delta-down { color: var(--accent-green); } .delta-flat { color: var(--m-ink-3); font-weight: 400; }
+  .contrib-badge { font-size: 10px; font-weight: 600; color: var(--m-ink-2); padding: 1px 5px; border-radius: 999px; background: var(--surface); }
+
+  /* ── Simulated macOS System Menu Bar (Status Bar Icon + Popover Hub) ── */
+  .mac-menubar {
+    position: relative;
+    height: 30px;
+    margin: -26px -26px 18px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 500;
+    background: rgba(12, 14, 22, 0.56);
+    backdrop-filter: blur(28px) saturate(190%);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    border-bottom: 0.5px solid rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.92);
+    z-index: 80;
+  }
+  .mac-stage.theme-light .mac-menubar {
+    background: rgba(248, 250, 255, 0.62);
+    border-bottom: 0.5px solid rgba(0, 0, 0, 0.08);
+    color: rgba(20, 22, 28, 0.9);
+  }
+  .mb-left, .mb-right { display: flex; align-items: center; gap: 12px; }
+  .mb-status-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.16s, box-shadow 0.16s;
+    background: rgba(10, 132, 255, 0.18);
+    border: 0.5px solid rgba(100, 210, 255, 0.35);
+    color: inherit;
+  }
+  .mb-status-item:hover, .mb-status-item.open {
+    background: rgba(10, 132, 255, 0.32);
+    box-shadow: 0 0 0 1px rgba(100, 210, 255, 0.45);
+  }
+  .mb-popover {
+    position: absolute;
+    top: 38px;
+    right: 16px;
+    width: 392px;
+    border-radius: 22px;
+    padding: 13px;
+    background: rgba(16, 18, 26, 0.86);
+    backdrop-filter: blur(40px) saturate(210%);
+    -webkit-backdrop-filter: blur(40px) saturate(210%);
+    border: 0.5px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 28px 68px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    color: rgba(255, 255, 255, 0.94);
+    z-index: 90;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transform-origin: top right;
+    transform: translateY(-10px) scale(0.94);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.36s var(--spring), opacity 0.22s ease;
+  }
+  .mb-popover.open {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .mac-window.window-closed {
+    transform: scale(0.88) translateY(-18px);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .mac-window {
+    transition: transform 0.38s var(--spring), opacity 0.28s ease;
+  }
+  .desktop-resident-banner {
+    position: absolute;
+    inset: 30px 0 0 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+    z-index: 10;
+  }
+  .desktop-resident-banner.visible { opacity: 1; pointer-events: auto; }
+  .resident-card {
+    padding: 18px 22px;
+    border-radius: 20px;
+    background: rgba(16, 18, 26, 0.72);
+    backdrop-filter: blur(32px) saturate(190%);
+    border: 0.5px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 20px 50px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.22);
+    text-align: center;
+    color: #fff;
+    max-width: 420px;
+  }
+
+  /* ── Floating Bottom Dock: Authentic Apple Liquid Glass + Sliding Segmented Pill + Single-Line Rhythm ── */
+  .floating-dock {
+    position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 30;
+    display: flex; align-items: center; flex-wrap: nowrap; gap: 10px;
+    padding: 6px 8px 6px 8px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(46, 52, 70, 0.56) 0%, rgba(24, 27, 38, 0.66) 100%);
+    backdrop-filter: blur(36px) saturate(220%); -webkit-backdrop-filter: blur(36px) saturate(220%);
+    border: 0.5px solid rgba(255, 255, 255, 0.22);
+    box-shadow:
+      0 20px 44px rgba(0, 0, 0, 0.45),
+      0 2px 10px rgba(0, 0, 0, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.30),
+      inset 0 -0.5px 0 rgba(255, 255, 255, 0.08);
+    transition: left 0.38s var(--spring), padding 0.25s ease;
+    white-space: nowrap;
+  }
+  .mac-stage.theme-light .floating-dock {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(242, 245, 252, 0.72) 100%);
+    border: 0.5px solid rgba(255, 255, 255, 0.9);
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08), inset 0 1px 0 #ffffff;
+  }
+  .main-stage.inspector-open .floating-dock { left: calc(50% - 160px); gap: 8px; }
+  .dock-search {
+    display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
+    background: rgba(0, 0, 0, 0.22);
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.28), 0 0.5px 0 rgba(255,255,255,0.1);
+    width: 136px; flex-shrink: 0;
+    transition: width 0.28s var(--ease), background 0.2s;
+  }
+  .mac-stage.theme-light .dock-search {
+    background: rgba(0, 0, 0, 0.055);
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.08);
+  }
+  .main-stage.inspector-open .dock-search { width: 108px; }
+  .dock-search:focus-within { width: 158px; background: rgba(0,0,0,0.32); }
+  .mac-stage.theme-light .dock-search:focus-within { background: rgba(255,255,255,0.85); }
+  .dock-search input { border: none; background: none; outline: none; width: 100%; font-size: 12px; }
+  .dock-search input::placeholder { color: var(--m-ink-3); }
+  .dock-divider { width: 1px; height: 18px; background: var(--hairline); flex-shrink: 0; }
+
+  /* Authentic macOS / iOS 26 Liquid Glass Toggle Switch (Single-line, Elastic Thumb) */
+  .dock-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--m-ink-2);
+    padding: 4px 3px;
+    border-radius: 999px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: color 0.18s;
+  }
+  .dock-switch:hover { color: var(--m-ink); }
+  .dock-switch.on { color: var(--m-ink); font-weight: 600; }
+  .sw-track {
+    position: relative;
+    width: 32px;
+    height: 18px;
+    border-radius: 999px;
+    background: rgba(120, 120, 128, 0.36);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.32), 0 0.5px 0 rgba(255, 255, 255, 0.12);
+    transition: background 0.25s ease;
+    flex-shrink: 0;
+  }
+  .mac-stage.theme-light .sw-track { background: rgba(120, 120, 128, 0.22); box-shadow: inset 0 1px 2px rgba(0,0,0,0.12); }
+  .dock-switch.on .sw-track {
+    background: var(--accent-green);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18), 0 0 10px rgba(48, 209, 88, 0.35);
+  }
+  .sw-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.34), 0 0.5px 1px rgba(0, 0, 0, 0.2);
+    transition: transform 0.32s var(--spring), width 0.18s ease;
+  }
+  .dock-switch:active .sw-thumb { width: 17px; }
+  .dock-switch.on .sw-thumb { transform: translateX(14px); }
+  .dock-switch.on:active .sw-thumb { transform: translateX(11px); }
+
+  /* Authentic Apple Segmented Control with Physical Gliding Glass Thumb */
+  .dock-segmented {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.26);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.38), 0 0.5px 0 rgba(255, 255, 255, 0.12);
+    flex-shrink: 0;
+  }
+  .mac-stage.theme-light .dock-segmented {
+    background: rgba(0, 0, 0, 0.065);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.1);
+  }
+  .seg-slider {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 0;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.14) 100%);
+    border: 0.5px solid rgba(255, 255, 255, 0.28);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34), inset 0 0.5px 0 rgba(255, 255, 255, 0.48);
+    z-index: 1;
+    pointer-events: none;
+    transition: transform 0.38s var(--spring), width 0.34s var(--spring);
+  }
+  .mac-stage.theme-light .seg-slider {
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    border: 0.5px solid rgba(0, 0, 0, 0.06);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14), inset 0 0.5px 0 #ffffff;
+  }
+  .seg-opt {
+    position: relative;
+    z-index: 2;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--m-ink-2);
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: color 0.2s ease;
+  }
+  .seg-opt:hover:not(.active) { color: var(--m-ink); }
+  .seg-opt.active { color: var(--m-ink); font-weight: 600; }
+
+  /* ── Unified Apple macOS Inset Grouped Glass List System (Sub-Pages) ── */
+  .page-scroll { flex: 1; overflow-y: auto; padding: 10px 22px 28px; display: flex; flex-direction: column; gap: 18px; }
+  .apple-section { display: flex; flex-direction: column; gap: 7px; }
+  .apple-section-label {
+    font-size: 11.5px; font-weight: 600; color: var(--m-ink-2);
+    padding: 0 8px; letter-spacing: 0.01em; display: flex; align-items: center; justify-content: space-between;
+  }
+  .apple-group {
+    border-radius: 16px;
+    background: var(--glass-card);
+    backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border: 0.5px solid var(--glass-border);
+    box-shadow: var(--glass-rim), 0 8px 24px rgba(0, 0, 0, 0.16);
+    overflow: hidden;
+  }
+  .apple-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    transition: background 0.16s ease;
+  }
+  .apple-row.clickable { cursor: pointer; }
+  .apple-row.clickable:hover { background: var(--surface); }
+  .apple-row + .apple-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 56px;
+    right: 0;
+    height: 0.5px;
+    background: var(--hairline);
+  }
+  .apple-row.no-icon + .apple-row::before { left: 16px; }
+  .apple-ico {
+    width: 28px; height: 28px; border-radius: 7.5px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; color: #fff;
+    box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.4), 0 2px 6px rgba(0,0,0,0.22);
+  }
+  .ico-blue { background: linear-gradient(145deg, #0a84ff, #38bdf8); }
+  .ico-indigo { background: linear-gradient(145deg, #6366f1, #a855f7); }
+  .ico-green { background: linear-gradient(145deg, #22c55e, #10b981); }
+  .ico-orange { background: linear-gradient(145deg, #f59e0b, #fb923c); }
+  .ico-pink { background: linear-gradient(145deg, #f43f5e, #ec4899); }
+  .ico-gray { background: linear-gradient(145deg, #64748b, #475569); }
+  .apple-row-body { flex: 1; min-width: 0; }
+  .apple-row-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .apple-row-sub { font-size: 11.5px; color: var(--m-ink-2); margin-top: 2px; line-height: 1.45; }
+  .apple-row-trailing { display: flex; align-items: center; gap: 10px; flex-shrink: 0; font-size: 12.5px; color: var(--m-ink-2); }
+  .apple-chevron { color: var(--m-ink-3); font-size: 14px; font-weight: 600; transition: transform 0.3s var(--spring); }
+  .apple-chevron.open { transform: rotate(90deg); }
+
+  /* Apple Intelligence Hero Summary Card */
+  .intel-hero {
+    border-radius: 18px;
+    padding: 16px 18px;
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.16) 0%, rgba(56, 189, 248, 0.10) 50%, rgba(168, 85, 247, 0.12) 100%);
+    border: 0.5px solid rgba(165, 180, 252, 0.34);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 14px 34px rgba(0, 0, 0, 0.22);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .mac-stage.theme-light .intel-hero {
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.10) 0%, rgba(56, 189, 248, 0.08) 100%);
+    border-color: rgba(99, 102, 241, 0.25);
+  }
+  .intel-kpis {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 0.5px solid var(--hairline);
+  }
+  .intel-kpi .k { font-size: 11px; color: var(--m-ink-2); }
+  .intel-kpi .v { font-size: 20px; font-weight: 700; letter-spacing: -0.025em; margin-top: 2px; }
+
+  /* Smooth Accordion for Git Repo Cards */
+  .repo-accordion {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease;
+  }
+  .repo-accordion.open { grid-template-rows: 1fr; opacity: 1; }
+  .repo-accordion-inner { overflow: hidden; border-top: 0.5px solid var(--hairline); background: rgba(0, 0, 0, 0.08); }
+  .mac-stage.theme-light .repo-accordion-inner { background: rgba(0, 0, 0, 0.02); }
+
+  /* Floating Glass Inspector */
+  .glass-inspector {
+    position: absolute; top: 10px; right: 10px; bottom: 10px; width: 316px; border-radius: 16px;
+    background: var(--glass-float); backdrop-filter: blur(36px) saturate(200%); -webkit-backdrop-filter: blur(36px) saturate(200%);
+    border: 0.5px solid var(--glass-border); box-shadow: var(--shadow-float), var(--glass-rim);
+    z-index: 35; display: flex; flex-direction: column; overflow: hidden;
+    transform: translateX(344px); opacity: 0; pointer-events: none;
+    transition: transform 0.42s var(--spring), opacity 0.25s ease;
+  }
+  .main-stage.inspector-open .glass-inspector { transform: translateX(0); opacity: 1; pointer-events: auto; }
+  .insp-top { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 10px; border-bottom: 1px solid var(--hairline); }
+  .insp-scroll { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .insp-card { border-radius: 10px; background: var(--glass-card); border: 0.5px solid var(--glass-border); padding: 10px 12px; }
+  .insp-card-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--m-ink-3); margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; }
+  .insp-footer { padding: 10px 12px; border-top: 1px solid var(--hairline); display: flex; gap: 7px; }
+  .btn-full { flex: 1; padding: 8px 10px; border-radius: 9px; font-size: 12px; font-weight: 600; text-align: center; transition: transform 0.15s, background 0.16s; }
+  .btn-full:active { transform: scale(0.96); }
+  .btn-primary { background: var(--accent-blue); color: #fff; }
+  .btn-orange { background: rgba(255, 159, 10, 0.2); color: var(--accent-orange); border: 0.5px solid rgba(255, 159, 10, 0.35); }
+  .btn-subtle { background: var(--surface); color: var(--m-ink); border: 0.5px solid var(--glass-border); }
+
+  /* Secondary Views KPI Row */
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .glass-tile { border-radius: 14px; padding: 13px 15px; background: var(--glass-card); border: 0.5px solid var(--glass-border); box-shadow: var(--glass-rim); }
+  .glass-tile .k { font-size: 11px; color: var(--m-ink-2); }
+  .glass-tile .v { font-size: 21px; font-weight: 700; letter-spacing: -0.025em; margin: 3px 0 2px; }
+  .glass-tile .s { font-size: 11px; color: var(--m-ink-3); }
+  .repo-card { border-radius: 14px; background: var(--glass-card); border: 0.5px solid var(--glass-border); box-shadow: var(--glass-rim); overflow: hidden; }
+  .repo-head { display: flex; align-items: center; justify-content: space-between; padding: 13px 15px; gap: 12px; cursor: pointer; }
+  .repo-wt-list { border-top: 1px solid var(--hairline); padding: 9px 15px 12px; display: flex; flex-direction: column; gap: 7px; background: rgba(0,0,0,0.06); }
+  .wt-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 7px 10px; border-radius: 9px; background: var(--surface); }
+
+  /* X-Ray Overlay */
+  .xray-layer { position: absolute; inset: 0; pointer-events: none; z-index: 60; opacity: 0; transition: opacity 0.25s; }
+  .mac-window.xray-on .xray-layer { opacity: 1; }
+  .xray-tag {
+    position: absolute; background: rgba(255, 45, 85, 0.94); color: #fff;
+    font-size: 11px; font-weight: 700; padding: 4px 9px; border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(255, 45, 85, 0.45); white-space: nowrap;
+  }
+  .xray-box { position: absolute; border: 1.5px dashed rgba(255, 45, 85, 0.88); background: rgba(255, 45, 85, 0.05); }
+
+  /* ── Section 3: SwiftUI Token Reference ── */
+  .tokens-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+    margin-bottom: 84px;
+  }
+  @media (max-width: 960px) { .tokens-grid { grid-template-columns: 1fr; } }
+  .token-card {
+    border-radius: 20px;
+    padding: 20px;
+    background: rgba(18, 21, 32, 0.65);
+    border: 0.5px solid var(--border);
+    box-shadow: var(--rim);
+  }
+  .token-card h4 { font-size: 15px; font-weight: 700; margin-bottom: 10px; color: #fff; }
+  .token-code {
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: #c7d2fe;
+    background: rgba(0, 0, 0, 0.38);
+    border: 0.5px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 12px 14px;
+    overflow-x: auto;
+    white-space: pre;
+  }
+</style>
+</head>
+<body>
+  <div class="page-mesh"></div>
+
+  <!-- Floating Navigation Bar -->
+  <div class="site-nav-wrap">
+    <nav class="site-nav">
+      <div class="site-brand">
+        <div class="site-brand-ico">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </div>
+        <span>MyStorageManager · Redesign</span>
+      </div>
+      <a href="#principles">六维设计原则实验室</a>
+      <a href="#prototype">全功能交互原型</a>
+      <a href="#swiftui">SwiftUI 规范映射</a>
+      <a href="#prototype" class="cta">立即体验原型</a>
+    </nav>
+  </div>
+
+  <div class="container">
+
+    <!-- ══ HERO ══ -->
+    <header class="hero">
+      <div class="hero-eyebrow">
+        <span>✦ Apple Dynamic Island × Liquid Glass</span>
+        <span>·</span>
+        <span>macOS 空间重构方案</span>
+      </div>
+      <h1>把 6 层堆叠工具栏<br/>收拢进一颗会呼吸的存储灵动岛</h1>
+      <p>
+        基于苹果灵动岛的「外围实时感知」心智与液态玻璃的「Z 轴通透分层」美学，重构 MyStorageManager 的信息架构与空间秩序：消除 270px 顶部静态挤压与 306px 空态检查器占位，让目录树、Git 资产与 AI 巡检回归全幅画布。
+      </p>
+      <div class="hero-metrics">
+        <div class="hero-stat"><div class="num tnum" style="color:var(--cyan)">+196 px</div><div class="lbl">目录树首屏净增可视高度</div></div>
+        <div class="hero-stat"><div class="num tnum" style="color:var(--green)">0 px</div><div class="lbl">扫描 / AI / 清理布局抖动</div></div>
+        <div class="hero-stat"><div class="num tnum" style="color:var(--indigo)">4 → 1</div><div class="lbl">分散异步态收拢至灵动岛</div></div>
+        <div class="hero-stat"><div class="num tnum" style="color:var(--orange)">R = r + d</div><div class="lbl">全界面数学同心圆角体系</div></div>
+      </div>
+    </header>
+
+    <!-- ══ SECTION 1: 6 INTERACTIVE PRINCIPLE LABS ══ -->
+    <section id="principles">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Design Principles Interactive Lab</div>
+          <h2 class="sec-title">六大核心设计原则 · 实时交互拆解</h2>
+        </div>
+        <p class="sec-desc">每一项原则都配有可动手调节的光学/几何/动效实验模块，直观展示苹果灵动岛与毛玻璃规范在 MyStorageManager 中的落地方式。</p>
+      </div>
+
+      <div class="bento-grid">
+
+        <!-- Principle 1: Spatial Topology -->
+        <article class="p-card">
+          <div class="p-card-top">
+            <div>
+              <h3>① 空间拓扑与布局</h3>
+              <p class="sub">Z 轴多层悬浮 + 全幅通透画布，彻底告别 2D 刚性切割</p>
+            </div>
+            <span class="p-num">L0 → L3</span>
+          </div>
+          <div class="p-lab">
+            <div class="z-scene">
+              <div class="z-stack" id="zStack">
+                <div class="z-plane z-l0" id="zL0">L0 环境壁纸</div>
+                <div class="z-plane z-l1" id="zL1">L1 全幅目录画布</div>
+                <div class="z-plane z-l2" id="zL2">L2 悬浮<br/>玻璃侧栏</div>
+                <div class="z-plane z-l3-island" id="zL3a">L3 存储灵动岛</div>
+                <div class="z-plane z-l3-insp" id="zL3b">L3 按需<br/>检查器</div>
+              </div>
+            </div>
+            <div class="lab-bar" style="margin-top:8px;">
+              <span>拖动查看 Z 轴分层爆炸图</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <input type="range" id="zSlider" min="0" max="100" value="65" style="width:130px" />
+                <span class="tnum" id="zVal" style="width:36px;text-align:right;color:var(--cyan);font-weight:700">65%</span>
+              </div>
+            </div>
+          </div>
+          <div class="p-foot">
+            <span class="spec-chip">灵动岛顶置中轴零位移</span>
+            <span class="spec-chip">Progressive Blur 渐进滚边</span>
+            <span class="spec-chip">空态检查器零占位</span>
+          </div>
+        </article>
+
+        <!-- Principle 2: Materials & Boundaries -->
+        <article class="p-card">
+          <div class="p-card-top">
+            <div>
+              <h3>② 材质与边界</h3>
+              <p class="sub">高斯模糊 + 饱和度提纯 + 0.5pt 镜面高光边，零实线分割</p>
+            </div>
+            <span class="p-num">Liquid Glass</span>
+          </div>
+          <div class="p-lab">
+            <div class="glass-stage">
+              <div class="glass-bg-rows">
+                <div class="glass-bg-row"><span>~/.gradle/wrapper/dists</span><span class="tnum">68.4 GB</span></div>
+                <div class="glass-bg-row"><span>Xcode / DerivedData</span><span class="tnum">44.2 GB</span></div>
+                <div class="glass-bg-row"><span>~/code/monorepo</span><span class="tnum">52.6 GB</span></div>
+              </div>
+              <div class="glass-lens" id="glassLens">
+                <div style="font-size:11px;color:var(--cyan);font-weight:700;margin-bottom:3px;">✦ Liquid Glass 悬浮层</div>
+                <div style="font-size:12.5px;font-weight:600;">背景色彩自然渗透，边界由光学折射而非粗边框定义</div>
+              </div>
+            </div>
+            <div class="lab-bar" style="margin-top:10px;">
+              <label>模糊 <input type="range" id="blurSlider" min="0" max="44" value="28" style="width:82px" /> <span class="tnum" id="blurVal">28px</span></label>
+              <label>提纯 <input type="range" id="satSlider" min="100" max="240" value="195" style="width:82px" /> <span class="tnum" id="satVal">195%</span></label>
+              <label>高光 <input type="range" id="rimSlider" min="0" max="80" value="42" style="width:68px" /> <span class="tnum" id="rimVal">42%</span></label>
+            </div>
+          </div>
+          <div class="p-foot">
+            <span class="spec-chip">backdrop-filter: blur(28~40px)</span>
+            <span class="spec-chip">saturate(180~210%)</span>
+            <span class="spec-chip">Specular Rim 0.5pt</span>
+          </div>
+        </article>
+
+        <!-- Principle 3: Typography -->
+        <article class="p-card">
+          <div class="p-card-top">
+            <div>
+              <h3>③ 排版特征</h3>
+              <p class="sub">等宽数字防高频跳动 + SF Pro 光学字号与语义透明度层级</p>
+            </div>
+            <span class="p-num">Tabular Nums</span>
+          </div>
+          <div class="p-lab">
+            <div class="typo-demo">
+              <div class="typo-box">
+                <div style="font-size:11px;color:var(--orange);font-weight:700;">✗ 比例数字 (抖动)</div>
+                <div class="typo-counter prop" id="propCounter">14.11 GB</div>
+                <div style="font-size:11px;color:var(--ink-3);">数字 1 与 8 宽度不等，高频扫描时整行文字左右晃动</div>
+              </div>
+              <div class="typo-box" style="border-color:rgba(48,209,88,0.3)">
+                <div style="font-size:11px;color:var(--green);font-weight:700;">✓ 等宽数字 (稳如磐石)</div>
+                <div class="typo-counter tab" id="tabCounter">14.11 GB</div>
+                <div style="font-size:11px;color:var(--ink-3);"><code>.monospacedDigit()</code> 锁定字宽，灵动岛与列对齐零晃动</div>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;margin-top:12px;padding-top:10px;border-top:0.5px solid rgba(255,255,255,0.08);font-size:11.5px;">
+              <span style="color:rgba(255,255,255,0.94);font-weight:700;">Primary 94% · 标题与字节</span>
+              <span style="color:rgba(255,255,255,0.62);">Secondary 62% · 路径与依据</span>
+              <span style="color:rgba(255,255,255,0.40);">Tertiary 40% · 表头元信息</span>
+            </div>
+          </div>
+          <div class="p-foot">
+            <span class="spec-chip">SF Pro Display (≥20pt, -0.025em)</span>
+            <span class="spec-chip">SF Pro Text (≤19pt)</span>
+            <span class="spec-chip">单行中间截断路径</span>
+          </div>
+        </article>
+
+        <!-- Principle 4: Corner Radius Style -->
+        <article class="p-card">
+          <div class="p-card-top">
+            <div>
+              <h3>④ 圆角风格 · 数学同心嵌套</h3>
+              <p class="sub">遵循 R<sub>inner</sub> = R<sub>outer</sub> − Padding，叠加连续曲率超椭圆</p>
+            </div>
+            <span class="p-num" id="concFormulaBadge">24 = 16 + 8</span>
+          </div>
+          <div class="p-lab">
+            <div class="conc-stage">
+              <div>
+                <div class="conc-outer" id="concGoodOuter" style="border-radius:24px;padding:8px;">
+                  <div class="conc-inner" id="concGoodInner" style="border-radius:16px;">
+                    <div style="font-size:12px;font-weight:700;color:var(--cyan);">✓ 严格同心圆角</div>
+                    <div style="font-size:11px;color:var(--ink-2);margin-top:3px;" class="tnum" id="concGoodTxt">外 24px / 距 8px → 内 16px</div>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div class="conc-outer conc-bad" id="concBadOuter" style="border-radius:24px;padding:8px;">
+                  <div class="conc-inner" id="concBadInner" style="border-radius:24px;">
+                    <div style="font-size:12px;font-weight:700;color:var(--red);">✗ 同值圆角 (角落挤压)</div>
+                    <div style="font-size:11px;color:var(--ink-2);margin-top:3px;" class="tnum" id="concBadTxt">外 24px / 内 24px → 四角变厚</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="lab-bar" style="margin-top:12px;">
+              <label>外圆角 R <input type="range" id="rOuterSlider" min="16" max="36" value="24" style="width:92px" /> <span class="tnum" id="rOuterVal">24px</span></label>
+              <label>内边距 d <input type="range" id="padSlider" min="4" max="16" value="8" style="width:92px" /> <span class="tnum" id="padVal">8px</span></label>
+            </div>
+          </div>
+          <div class="p-foot">
+            <span class="spec-chip">RoundedRectangle(style: .continuous)</span>
+            <span class="spec-chip">窗口 24 → 侧栏 16 → 导航项 8</span>
+            <span class="spec-chip">灵动岛胶囊 R = H / 2</span>
+          </div>
+        </article>
+
+        <!-- Principle 5: Signature Motion & Morphing -->
+        <article class="p-card">
+          <div class="p-card-top">
+            <div>
+              <h3>⑤ 专属转场与动效</h3>
+              <p class="sub">微过冲物理弹簧 + 黏滞双活卫星分裂，共享容器形态演变</p>
+            </div>
+            <span class="p-num">Spring 0.42s</span>
+          </div>
+          <div class="p-lab">
+            <div class="mini-di-stage">
+              <div class="mini-di-anchor" id="miniDiAnchor">
+                <div class="mini-di-pill" id="miniDiPill"></div>
+                <div class="mini-di-sat" id="miniDiSat">
+                  <span class="sat-dot"></span>
+                  <span class="tnum">待清理 2 · 75.4G</span>
+                </div>
+              </div>
+            </div>
+            <div class="lab-bar" style="justify-content:center;">
+              <div class="pill-switch" id="miniDiControls">
+                <button class="active" data-m="idle">紧凑胶囊</button>
+                <button data-m="scan">扫描拉伸</button>
+                <button data-m="split">双活分裂</button>
+                <button data-m="expanded">超椭圆展开</button>
+                <button data-m="done">绿色释放脉动</button>
+              </div>
+            </div>
+          </div>
+          <div class="p-foot">
+            <span class="spec-chip">spring(response: 0.42, damping: 0.80)</span>
+            <span class="spec-chip">matchedGeometryEffect 形态共享</span>
+            <span class="spec-chip">Blur-Scale Reveal</span>
+          </div>
+        </article>
+
+        <!-- Principle 6: Optimal Mental Model -->
+        <article class="p-card">
+          <div class="p-card-top">
+            <div>
+              <h3>⑥ 最适合的使用心智</h3>
+              <p class="sub">「外围余光感知 + 内容优先工作台」对比传统管理面板</p>
+            </div>
+            <span class="p-num">Before → After</span>
+          </div>
+          <div class="p-lab">
+            <div class="ba-grid">
+              <div class="ba-col ba-old">
+                <div style="font-weight:700;color:var(--red);margin-bottom:6px;">旧架构 · 平面管理后台</div>
+                <div class="ba-row"><span>顶部固定 Chrome</span><b class="tnum">~270 px</b></div>
+                <div class="ba-row"><span>异步任务状态位</span><b>分散 4 处</b></div>
+                <div class="ba-row"><span>未选中右侧栏</span><b class="tnum">空白 306 px</b></div>
+                <div class="ba-row"><span>扫描触发时表格</span><b>下推抖动</b></div>
+              </div>
+              <div class="ba-col ba-new">
+                <div style="font-weight:700;color:var(--green);margin-bottom:6px;">新架构 · 空间生命体</div>
+                <div class="ba-row"><span>顶部占用高度</span><b class="tnum">~74 px</b></div>
+                <div class="ba-row"><span>异步任务状态位</span><b>唯一灵动岛</b></div>
+                <div class="ba-row"><span>未选中右侧栏</span><b class="tnum">0 px 全幅</b></div>
+                <div class="ba-row"><span>扫描触发时表格</span><b>0 位移悬浮</b></div>
+              </div>
+            </div>
+          </div>
+          <div class="p-foot">
+            <span class="spec-chip">余光扫一眼掌握 FSEvents / AI 状态</span>
+            <span class="spec-chip">轻点即接管，松手退回背景</span>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- ══ SECTION 2: FULL-SIZE INTERACTIVE PROTOTYPE ══ -->
+    <section id="prototype">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Full-Fidelity Interactive Prototype</div>
+          <h2 class="sec-title">MyStorageManager · 全功能可交互桌面原型</h2>
+        </div>
+        <p class="sec-desc">点击窗口顶部黑色灵动岛展开控制中枢；点击目录行呼出右侧悬浮毛玻璃检查器，亲手触发「AI 分析」「加入待清理（触发双活分裂）」与「一键安全释放」。</p>
+      </div>
+
+      <div class="proto-toolbar">
+        <div class="ctrl-group">
+          <span class="ctrl-label">灵动岛 / 状态栏</span>
+          <button class="ctrl-btn active" data-island="idle">驻留胶囊</button>
+          <button class="ctrl-btn" data-island="scanning">增量扫描中</button>
+          <button class="ctrl-btn" data-island="split">双活分裂 (扫描+待清理)</button>
+          <button class="ctrl-btn" data-island="expanded">窗内展开态</button>
+          <button class="ctrl-btn" data-island="done">释放完成态</button>
+          <button class="ctrl-btn" id="toggleMenuBarHubBtn" style="border-color:rgba(100,210,255,0.45);color:#64d2ff">↗ 状态栏控制中枢</button>
+          <button class="ctrl-btn" id="toggleCloseWinBtn">模拟点红灯关闭窗口</button>
+        </div>
+        <div class="ctrl-group">
+          <span class="ctrl-label">材质环境</span>
+          <button class="ctrl-btn active" data-theme="dark">深色毛玻璃</button>
+          <button class="ctrl-btn" data-theme="light">浅色毛玻璃</button>
+          <button class="ctrl-btn active" data-wp="aurora">极光</button>
+          <button class="ctrl-btn" data-wp="sunset">暮色</button>
+          <button class="ctrl-btn" data-wp="ocean">蔚蓝</button>
+          <button class="ctrl-btn xray-btn" id="xrayToggle">设计原则 X-Ray</button>
+        </div>
+      </div>
+
+      <div class="mac-stage theme-dark wp-aurora" id="macStage">
+        <!-- Simulated macOS System Menu Bar + Status Bar Icon -->
+        <div class="mac-menubar">
+          <div class="mb-left">
+            <span style="font-size:14px;"></span>
+            <span style="font-weight:700;">MyStorageManager</span>
+            <span style="opacity:0.72;">扫描</span>
+            <span style="opacity:0.72;">前往</span>
+            <span style="opacity:0.72;">窗口</span>
+          </div>
+          <div class="mb-right">
+            <button class="mb-status-item" id="mbStatusBtn" title="点击打开状态栏控制中枢 (MenuBarExtra)">
+              <svg viewBox="0 0 24 24" width="14" height="14" style="transform:rotate(-90deg)"><circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="3"/><circle cx="12" cy="12" r="9" fill="none" stroke="#64d2ff" stroke-width="3" stroke-dasharray="56.5" stroke-dashoffset="9" stroke-linecap="round"/></svg>
+              <span class="tnum" style="font-size:11.5px;font-weight:700;" id="mbFreeLabel">72.2G</span>
+              <span class="live-dot" style="margin:0;width:5px;height:5px;"></span>
+            </button>
+            <span style="opacity:0.78;" class="tnum">周日 21:07</span>
+          </div>
+
+          <!-- MenuBarExtra Expanded Control Hub Popover -->
+          <div class="mb-popover" id="mbPopover">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <div class="brand-icon" style="width:24px;height:24px;border-radius:7px;">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#fff" stroke-width="2.2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/></svg>
+                </div>
+                <div>
+                  <div style="font-size:13px;font-weight:700;">Macintosh HD · 后台驻留中</div>
+                  <div style="font-size:10.5px;color:rgba(255,255,255,0.58);">03:00 静默增量巡检 · 常驻 dsh 就绪</div>
+                </div>
+              </div>
+              <span class="tnum" style="font-size:12px;font-weight:700;color:#64d2ff;" id="mbPopFree">72.2 GB 可用</span>
+            </div>
+
+            <div class="island-card" style="padding:10px 12px;">
+              <div style="font-size:11px;color:rgba(255,255,255,0.65);display:flex;justify-content:space-between;">
+                <span>整盘空间分布</span><span class="tnum">已用 922.8 / 995 GB</span>
+              </div>
+              <div class="comp-bar" style="height:8px;margin:7px 0;">
+                <div class="comp-seg" style="width:20%;background:#0a84ff" data-jump="~/.gradle"></div>
+                <div class="comp-seg" style="width:16%;background:#7d7aff" data-jump="~/code/monorepo"></div>
+                <div class="comp-seg" style="width:14%;background:#ff375f" data-jump="~/Library/Developer/Xcode/DerivedData"></div>
+                <div class="comp-seg" style="width:12%;background:#ff9f0a" data-jump="~/.npm"></div>
+                <div class="comp-seg" style="width:28%;background:rgba(100,210,255,0.35)"></div>
+                <div class="comp-seg" style="width:10%;background:rgba(255,255,255,0.16)"></div>
+              </div>
+              <div style="font-size:11px;color:rgba(255,255,255,0.75);line-height:1.5;">
+                ✦ 近 7 天净增 <b class="tnum" style="color:#ff9f0a">+32.9 GB</b>：<code>.gradle</code> 与 <code>DerivedData</code> 占 65.2%。
+              </div>
+            </div>
+
+            <div class="island-card" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-size:11px;color:#ff9f0a;font-weight:700;">待清理清单 · <span id="mbQueueCnt" class="tnum">2</span> 项</div>
+                <div style="font-size:16px;font-weight:700;" class="tnum" id="mbQueueGb">75.4 GB</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="island-btn ghost" id="mbScanBtn"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg> 增量扫描</button>
+                <button class="island-btn orange" id="mbCleanBtn">一键清理</button>
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;border-top:0.5px solid rgba(255,255,255,0.1);">
+              <button class="island-btn primary" id="mbOpenMainBtn">打开主工作台</button>
+              <div style="display:flex;gap:6px;">
+                <button class="island-btn ghost" style="font-size:11px;padding:5px 10px;" id="mbHideMainBtn">隐藏主窗口</button>
+                <button class="island-btn ghost" style="font-size:11px;padding:5px 10px;color:#ff453a;" onclick="simulateAction('已提示：⌘Q 才会彻底退出，关闭红灯仅后台驻留')">退出 ⌘Q</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Shown when user clicks Red Traffic Light to close main window -->
+        <div class="desktop-resident-banner" id="residentBanner">
+          <div class="resident-card">
+            <div style="font-size:13px;font-weight:700;color:#30d158;margin-bottom:6px;">● 主窗口已关闭 · 后台服务仍在状态栏运行</div>
+            <div style="font-size:12px;color:rgba(255,255,255,0.72);line-height:1.6;margin-bottom:14px;">
+              点红灯不会杀掉进程：<b>03:00 定时巡检</b>、<b>FSEvents 增量追踪</b>与<b>常驻 dsh</b> 均已迁移至 AppModel 进程级生命周期，点击右上角状态栏图标可随时呼出控制中枢或重开工作台。
+            </div>
+            <div style="display:flex;justify-content:center;gap:8px;">
+              <button class="island-btn primary" id="reopenWindowBtn">重新打开主工作台</button>
+              <button class="island-btn ghost" id="openMbFromBannerBtn">展开右上角状态栏中枢 ↗</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mac-window" id="macWindow">
+
+          <!-- L2: Floating Glass Sidebar -->
+          <aside class="glass-sidebar">
+            <div class="traffic-row">
+              <div class="traffic-lights"><span class="tl red" id="redCloseBtn" title="关闭主窗口（后台驻留状态栏，不退出）" style="cursor:pointer;"></span><span class="tl yellow"></span><span class="tl green"></span></div>
+              <span class="app-badge-ver tnum">v0.3 概念</span>
+            </div>
+            <div class="brand-row">
+              <div class="brand-icon">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+              </div>
+              <span class="brand-name">MyStorage</span>
+            </div>
+
+            <div class="nav-list" id="navList">
+              <div class="nav-slider" id="navSlider"></div>
+              <div class="nav-section">空间拓扑</div>
+              <button class="nav-item active" data-page="disk">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="7" y1="15" x2="17" y2="15"/></svg>
+                <span>磁盘空间</span>
+                <span class="nav-pill tnum" id="navFreePill">72.2G</span>
+              </button>
+              <button class="nav-item" data-page="git">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="10" r="3"/><path d="M6 9v6M18 13c0 3-4 5-9 5"/></svg>
+                <span>Git 仓库</span>
+                <span class="nav-pill tnum">4</span>
+              </button>
+              <button class="nav-item" data-page="history">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+                <span>历史与回涨</span>
+                <span class="nav-pill orange">2 回涨</span>
+              </button>
+
+              <div class="nav-section">治理队列</div>
+              <button class="nav-item" data-page="cleanup">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 7l-1 13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 7"/><path d="M3 7h18"/><path d="M9 7V4h6v3"/></svg>
+                <span>清理候选</span>
+                <span class="nav-pill orange tnum" id="navQueueCount">2</span>
+              </button>
+              <button class="nav-item" data-page="agent">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>
+                <span>巡检 Agent</span>
+              </button>
+            </div>
+
+            <div class="sidebar-spacer"></div>
+            <div class="patrol-mini" id="patrolCardBtn">
+              <div class="patrol-mini-head">
+                <div class="patrol-orb"><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4z"/></svg></div>
+                <div>
+                  <div style="font-size:12px;font-weight:600;">常驻 dsh · ACP</div>
+                  <div style="font-size:10.5px;color:var(--m-ink-2);">本地快照 + 增量巡检</div>
+                </div>
+              </div>
+              <div class="patrol-meta">
+                <span><i class="live-dot"></i>03:00 静默</span>
+                <span class="tnum" style="color:var(--accent-indigo);font-weight:600">0.8s 增量</span>
+              </div>
+            </div>
+          </aside>
+
+          <!-- L1: Main Content Stage -->
+          <main class="main-stage" id="mainStage">
+            <div class="top-edge-blur"></div>
+
+            <!-- L3: STORAGE DYNAMIC ISLAND -->
+            <div class="island-anchor" id="islandAnchor">
+              <div class="dynamic-island" id="dynamicIsland" title="点击展开 / 收起存储灵动岛">
+                <div class="island-compact" id="islandCompact">
+                  <div class="island-left" id="islandLeft"></div>
+                  <div class="island-right" id="islandRight"></div>
+                </div>
+                <div class="island-expanded-body" id="islandExpanded">
+                  <div class="island-card">
+                    <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                      <div>
+                        <span style="font-size:13.5px;font-weight:700;">Macintosh HD</span>
+                        <span style="font-size:11px;color:rgba(255,255,255,0.58);margin-left:7px;" class="tnum">已用 922.8 GB / 995 GB · FSEvents 刚刚校准</span>
+                      </div>
+                      <button class="island-btn ghost" style="padding:3px 10px;font-size:11px;" id="collapseIslandBtn">收起 ✕</button>
+                    </div>
+                    <div class="comp-bar">
+                      <div class="comp-seg" style="width:19%;background:#0a84ff" data-jump="~/.gradle" title="~/.gradle · 68.4 GB"></div>
+                      <div class="comp-seg" style="width:15%;background:#7d7aff" data-jump="~/code/monorepo" title="~/code/monorepo · 52.6 GB"></div>
+                      <div class="comp-seg" style="width:13%;background:#ff375f" data-jump="~/Library/Developer/Xcode/DerivedData" title="DerivedData · 44.2 GB"></div>
+                      <div class="comp-seg" style="width:11%;background:#ff9f0a" data-jump="~/.npm" title="~/.npm · 24.7 GB"></div>
+                      <div class="comp-seg" style="width:8%;background:#30d158" data-jump="~/.konan" title="~/.konan · 16.9 GB"></div>
+                      <div class="comp-seg" style="width:24%;background:rgba(100,210,255,0.38)" title="系统卷与其他"></div>
+                      <div class="comp-seg" style="width:10%;background:rgba(255,255,255,0.16)" title="可用空间"></div>
+                    </div>
+                    <div class="comp-legend">
+                      <span data-jump="~/.gradle"><i style="background:#0a84ff"></i>.gradle <b class="tnum">68.4G</b></span>
+                      <span data-jump="~/code/monorepo"><i style="background:#7d7aff"></i>monorepo <b class="tnum">52.6G</b></span>
+                      <span data-jump="~/Library/Developer/Xcode/DerivedData"><i style="background:#ff375f"></i>DerivedData <b class="tnum">44.2G</b></span>
+                      <span data-jump="~/.npm"><i style="background:#ff9f0a"></i>.npm <b class="tnum">24.7G</b></span>
+                      <span data-jump="~/.konan"><i style="background:#30d158"></i>.konan <b class="tnum">16.9G</b></span>
+                      <span><i style="background:rgba(255,255,255,0.32)"></i>可用 <b class="tnum" id="islandFreeText">72.2G</b></span>
+                    </div>
+                  </div>
+
+                  <div class="island-grid-2">
+                    <div class="island-card">
+                      <div style="font-size:11.5px;color:#a78bfa;font-weight:700;margin-bottom:4px;">✦ 近 7 天快照归因 · 净增 +32.9 GB</div>
+                      <div style="font-size:12px;color:rgba(255,255,255,0.82);line-height:1.55;">
+                        <b style="color:#fff">~/.gradle</b> (+12.6G) 与 <b style="color:#fff">DerivedData</b> (+8.9G) 贡献了 <span class="tnum" style="color:#ff9f0a;font-weight:700;">65.2%</span> 新增占用。
+                      </div>
+                      <div style="display:flex;gap:7px;margin-top:10px;">
+                        <button class="island-btn primary" id="islandScanNow"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg> 增量刷新</button>
+                        <button class="island-btn ghost" id="islandJumpGrowth">定位增长元凶</button>
+                      </div>
+                    </div>
+                    <div class="island-card" style="display:flex;flex-direction:column;justify-content:space-between;">
+                      <div>
+                        <div style="font-size:11.5px;color:#ff9f0a;font-weight:700;margin-bottom:4px;">待清理清单</div>
+                        <div style="font-size:20px;font-weight:700;" class="tnum" id="islandQueueBytes">75.4 GB</div>
+                        <div style="font-size:11px;color:rgba(255,255,255,0.6);" id="islandQueueMeta">2 项已就绪 · 默认移入废纸篓</div>
+                      </div>
+                      <button class="island-btn orange" style="justify-content:center;margin-top:9px;" id="islandRunClean">一键安全清理</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="island-satellite" id="islandSatellite" title="点击查看待清理清单">
+                <span class="sat-dot"></span>
+                <span style="font-size:12px;font-weight:600;" class="tnum" id="satText">待清理 2 项 · 75.4G</span>
+              </div>
+            </div>
+
+            <!-- VIEW 1: DISK -->
+            <section class="view-pane active" id="view-disk">
+              <div class="stage-header-flank">
+                <div class="crumb-pill">
+                  <span class="dim">/</span>
+                  <span>Macintosh HD</span>
+                  <span class="dim tnum" id="periodChip">· 近 7 天对比</span>
+                </div>
+                <button class="icon-glass-btn" id="triggerScanBtn">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+                  <span>智能扫描</span>
+                </button>
+              </div>
+              <div class="tree-head">
+                <div>目录与资产</div><div>占用空间</div><div>占上级</div><div>变化 · 新增占比</div><div>建议 / 状态</div>
+              </div>
+              <div class="tree-scroll" id="treeBody"></div>
+
+              <!-- L2.5 Floating Bottom Glass Control Pill (Distinct Switches vs Segmented Selector) -->
+              <div class="floating-dock">
+                <div class="dock-search">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.55;flex-shrink:0"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                  <input type="text" id="searchInput" placeholder="搜索目录…" />
+                </div>
+                <div class="dock-divider"></div>
+                <button class="dock-switch" id="btnChangesOnly" role="switch" aria-checked="false">
+                  <span class="sw-track"><span class="sw-thumb"></span></span>
+                  <span>仅看变化</span>
+                </button>
+                <button class="dock-switch" id="btnCleanableOnly" role="switch" aria-checked="false">
+                  <span class="sw-track"><span class="sw-thumb"></span></span>
+                  <span>仅可清理</span>
+                </button>
+                <div class="dock-divider"></div>
+                <div class="dock-segmented" id="dockSegmented" role="radiogroup" aria-label="快照对比周期">
+                  <span class="seg-slider" id="dockSegSlider"></span>
+                  <button class="seg-opt" data-period="last">较上次</button>
+                  <button class="seg-opt active" data-period="7d">近 7 天</button>
+                  <button class="seg-opt" data-period="30d">近 30 天</button>
+                </div>
+              </div>
+
+              <!-- L3 On-Demand Floating Glass Inspector -->
+              <aside class="glass-inspector">
+                <div class="insp-top">
+                  <span style="font-size:12.5px;font-weight:700;">目录详情</span>
+                  <button class="icon-glass-btn" style="height:24px;padding:0 9px;" id="closeInspectorBtn">✕</button>
+                </div>
+                <div class="insp-scroll" id="inspectorBody"></div>
+                <div class="insp-footer" id="inspectorFooter"></div>
+              </aside>
+            </section>
+
+            <!-- VIEW 2: GIT (Apple Inset Grouped Glass + Smooth Accordion) -->
+            <section class="view-pane" id="view-git">
+              <div class="stage-header-flank">
+                <div class="crumb-pill"><span>Git 仓库盘点</span><span class="dim">· 按远端地址聚合</span></div>
+                <button class="icon-glass-btn accent" id="gitRefreshBtn">重新盘点</button>
+              </div>
+              <div class="page-scroll">
+                <div class="kpi-row">
+                  <div class="glass-tile"><div class="k">Git 总占用</div><div class="v tnum">74.8 GB</div><div class="s tnum">.git 26.2G · 工作区 48.6G</div></div>
+                  <div class="glass-tile"><div class="k">仓库 / 克隆 / 工作区</div><div class="v tnum">4 / 5 / 11</div><div class="s">多份克隆 1 处</div></div>
+                  <div class="glass-tile"><div class="k">未推送提交</div><div class="v tnum" style="color:var(--accent-orange)">1</div><div class="s">ls-remote 二次核实</div></div>
+                  <div class="glass-tile"><div class="k">建议处理</div><div class="v tnum" style="color:var(--accent-blue)">3</div><div class="s">失效 2 · 闲置 &gt;21 天 1</div></div>
+                </div>
+
+                <div class="apple-section">
+                  <div class="apple-section-label"><span>按远端分组 · 点击仓库行展开工作区</span><span class="tnum">按总占用降序</span></div>
+                  <div class="apple-group">
+                    <div class="apple-row clickable" data-repo-toggle="repo1">
+                      <div class="apple-ico ico-indigo"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.8"/><circle cx="6" cy="18" r="2.8"/><circle cx="18" cy="10" r="2.8"/><path d="M6 8.8v6.4M18 12.8c0 3.2-4 5.2-9.2 5.2"/></svg></div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">monorepo-core <span class="mini-tag tag-orange">2 处修改</span> <span class="mini-tag tag-purple">4 工作区</span></div>
+                        <div class="apple-row-sub">github.com/org/monorepo-core · 2 小时前活动</div>
+                      </div>
+                      <div class="apple-row-trailing">
+                        <div style="text-align:right">
+                          <div style="font-weight:700;color:var(--m-ink)" class="tnum">52.6 GB</div>
+                          <div style="font-size:10.5px;" class="tnum">.git 18.4G · 工作区 34.2G</div>
+                        </div>
+                        <span class="apple-chevron open" id="chev-repo1">›</span>
+                      </div>
+                    </div>
+                    <div class="repo-accordion open" id="acc-repo1">
+                      <div class="repo-accordion-inner">
+                        <div class="apple-row">
+                          <div class="apple-ico ico-gray" style="width:24px;height:24px;font-size:11px;">.g</div>
+                          <div class="apple-row-body">
+                            <div class="apple-row-title">.git 共享对象库 <span class="mini-tag tag-green">已全部推送</span></div>
+                            <div class="apple-row-sub">pack 16.9 GB · 4 个工作区共用</div>
+                          </div>
+                          <div class="apple-row-trailing">
+                            <span class="tnum" style="font-weight:600;color:var(--m-ink)">18.4 GB</span>
+                            <button class="icon-glass-btn" style="height:26px" onclick="simulateAction('Git 瘦身预检：正通过 ls-remote 核实远端引用…')">瘦身预检…</button>
+                          </div>
+                        </div>
+                        <div class="apple-row">
+                          <div class="apple-ico ico-blue" style="width:24px;height:24px;font-size:11px;">M</div>
+                          <div class="apple-row-body">
+                            <div class="apple-row-title">主工作区 <span style="color:var(--accent-blue)">main</span> <span class="mini-tag tag-orange">2 处修改</span></div>
+                            <div class="apple-row-sub">~/code/monorepo</div>
+                          </div>
+                          <div class="apple-row-trailing"><span class="tnum" style="font-weight:600;color:var(--m-ink)">21.8 GB</span></div>
+                        </div>
+                        <div class="apple-row">
+                          <div class="apple-ico ico-orange" style="width:24px;height:24px;font-size:11px;">W</div>
+                          <div class="apple-row-body">
+                            <div class="apple-row-title">worktree · feat/legacy-feed <span class="mini-tag tag-green">干净</span> <span class="mini-tag tag-muted">24 天闲置</span></div>
+                            <div class="apple-row-sub">可安全备份未跟踪文件后移除，分支与提交不丢失</div>
+                          </div>
+                          <div class="apple-row-trailing">
+                            <span class="tnum" style="font-weight:600;color:var(--m-ink)">12.4 GB</span>
+                            <button class="icon-glass-btn" style="height:26px;color:var(--accent-orange)" onclick="simulateAction('已安全备份未跟踪文件并移除闲置 worktree，释放 12.4 GB')">安全移除…</button>
+                          </div>
+                        </div>
+                        <div class="apple-row">
+                          <div class="apple-ico ico-pink" style="width:24px;height:24px;font-size:11px;">!</div>
+                          <div class="apple-row-body">
+                            <div class="apple-row-title">失效 worktree 登记 · 2 条</div>
+                            <div class="apple-row-sub">原目录已不存在，残留 .git/worktrees 索引</div>
+                          </div>
+                          <div class="apple-row-trailing">
+                            <span class="tnum" style="font-weight:600;color:var(--m-ink)">84 MB</span>
+                            <button class="icon-glass-btn" style="height:26px" onclick="simulateAction('逐条核验并清理 2 条失效 worktree 登记')">清理登记</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="apple-row clickable" data-repo-toggle="repo2">
+                      <div class="apple-ico ico-green"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.8"/><circle cx="6" cy="18" r="2.8"/><circle cx="18" cy="10" r="2.8"/><path d="M6 8.8v6.4M18 12.8c0 3.2-4 5.2-9.2 5.2"/></svg></div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">MyStorageManager <span class="mini-tag tag-green">干净</span></div>
+                        <div class="apple-row-sub">github.com/houskii/MyStorageManager · 刚刚活动</div>
+                      </div>
+                      <div class="apple-row-trailing">
+                        <div style="text-align:right">
+                          <div style="font-weight:700;color:var(--m-ink)" class="tnum">1.84 GB</div>
+                          <div style="font-size:10.5px;" class="tnum">.git 42 MB · .build 1.79 GB</div>
+                        </div>
+                        <span class="apple-chevron" id="chev-repo2">›</span>
+                      </div>
+                    </div>
+                    <div class="repo-accordion" id="acc-repo2">
+                      <div class="repo-accordion-inner">
+                        <div class="apple-row">
+                          <div class="apple-ico ico-blue" style="width:24px;height:24px;font-size:11px;">M</div>
+                          <div class="apple-row-body">
+                            <div class="apple-row-title">主工作区 <span style="color:var(--accent-blue)">main</span> <span class="mini-tag tag-green">干净</span></div>
+                            <div class="apple-row-sub">~/code/personal/mystoragemanager · 已全部推送</div>
+                          </div>
+                          <div class="apple-row-trailing"><span class="tnum" style="font-weight:600;color:var(--m-ink)">1.79 GB</span></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- VIEW 3: HISTORY (Apple Inset Grouped Glass Lists) -->
+            <section class="view-pane" id="view-history">
+              <div class="stage-header-flank"><div class="crumb-pill"><span>清理历史与回涨归因</span></div></div>
+              <div class="page-scroll">
+                <div class="apple-section">
+                  <div class="apple-section-label"><span>清理过又长回来 · 习惯诊断</span><span style="color:var(--accent-orange)">2 处异常回涨</span></div>
+                  <div class="apple-group">
+                    <div class="apple-row clickable" onclick="jumpToPath('~/.konan')">
+                      <div class="apple-ico ico-orange"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">~/.konan <span class="mini-tag tag-orange">整删 13.6 GB → 回涨 16.9 GB</span></div>
+                        <div class="apple-row-sub">6 个预构建版本均被本机 worktree 引用；建议改用 <b>versioned (keepLatest=2)</b> 并先移除闲置 worktree，避免反复全量重下。</div>
+                      </div>
+                      <div class="apple-row-trailing"><span>定位</span><span class="apple-chevron">›</span></div>
+                    </div>
+                    <div class="apple-row clickable" onclick="jumpToPath('~/.npm')">
+                      <div class="apple-ico ico-indigo"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">~/.npm <span class="mini-tag tag-purple">21.8 GB 早于上次清理</span></div>
+                        <div class="apple-row-sub">实测仅 2.9 GB 为近期新增，其余为旧工具未做清理后复核的残留；建议按 30 天过期清理 _npx。</div>
+                      </div>
+                      <div class="apple-row-trailing"><span>定位</span><span class="apple-chevron">›</span></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="apple-section">
+                  <div class="apple-section-label"><span>最近实测清理记录</span><span>自动对比卷可用空间变化</span></div>
+                  <div class="apple-group">
+                    <div class="apple-row">
+                      <div class="apple-ico ico-green">✓</div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">清理批次 #19 · 3 天前</div>
+                        <div class="apple-row-sub">Xcode DerivedData + Gradle 旧版本 · 移入废纸篓并更新快照 #41</div>
+                      </div>
+                      <div class="apple-row-trailing">
+                        <div style="text-align:right">
+                          <div style="font-weight:700;color:var(--accent-green)" class="tnum">-28.4 GB</div>
+                          <div style="font-size:10.5px;" class="tnum">卷可用 +27.9 GB</div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="apple-row">
+                      <div class="apple-ico ico-green">✓</div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">清理批次 #18 · 11 天前</div>
+                        <div class="apple-row-sub">官方命令 <code>pnpm store prune</code> + <code>brew cleanup</code></div>
+                      </div>
+                      <div class="apple-row-trailing">
+                        <div style="text-align:right">
+                          <div style="font-weight:700;color:var(--accent-green)" class="tnum">-11.2 GB</div>
+                          <div style="font-size:10.5px;" class="tnum">卷可用 +11.2 GB</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- VIEW 4: CLEANUP -->
+            <section class="view-pane" id="view-cleanup">
+              <div class="stage-header-flank">
+                <div class="crumb-pill"><span>清理候选与待执行清单</span></div>
+                <button class="icon-glass-btn accent" id="runCleanupPageBtn">执行已选清理</button>
+              </div>
+              <div class="page-scroll" id="cleanupPageList"></div>
+            </section>
+
+            <!-- VIEW 5: AGENT (Redesigned to Native Apple System Settings + Intelligence Glass Hierarchy) -->
+            <section class="view-pane" id="view-agent">
+              <div class="stage-header-flank">
+                <div class="crumb-pill"><span>巡检 Agent</span><span class="dim">· 本地零上传 + 常驻 dsh</span></div>
+                <button class="icon-glass-btn accent" onclick="simulateAction('正在向常驻 dsh 发送脱敏整盘摘要…')">运行整盘分析</button>
+              </div>
+              <div class="page-scroll">
+                <!-- Clean Apple Intelligence Hero Summary -->
+                <div class="intel-hero">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                    <div style="display:flex;align-items:center;gap:9px;">
+                      <div class="apple-ico ico-indigo">✦</div>
+                      <div>
+                        <div style="font-size:13.5px;font-weight:700;">本地归因摘要 · 快照 #41 → #42</div>
+                        <div style="font-size:11.5px;color:var(--m-ink-2);">前两大增长源均为可完全再生的本地构建产物</div>
+                      </div>
+                    </div>
+                    <span class="mini-tag tag-green">零上传本地计算</span>
+                  </div>
+                  <div class="intel-kpis">
+                    <div class="intel-kpi"><div class="k">近 7 天净增</div><div class="v tnum" style="color:var(--accent-orange)">+32.9 GB</div></div>
+                    <div class="intel-kpi"><div class="k">规则 + AI 可释放</div><div class="v tnum" style="color:var(--accent-blue)">75.4 GB</div></div>
+                    <div class="intel-kpi"><div class="k">前 2 项贡献度</div><div class="v tnum">65.2%</div></div>
+                  </div>
+                </div>
+
+                <!-- Actionable Insights Grouped List -->
+                <div class="apple-section">
+                  <div class="apple-section-label"><span>值得优先查看</span><span>点击直接跳转目录树</span></div>
+                  <div class="apple-group">
+                    <div class="apple-row clickable" onclick="jumpToPath('~/.gradle')">
+                      <div class="apple-ico ico-blue">G</div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">~/.gradle <span class="mini-tag tag-orange">+12.6 GB</span></div>
+                        <div class="apple-row-sub">3 个旧版本（8.4 / 8.6 / 8.7）未被活跃仓库引用，可安全清理 31.2 GB</div>
+                      </div>
+                      <div class="apple-row-trailing"><span>定位</span><span class="apple-chevron">›</span></div>
+                    </div>
+                    <div class="apple-row clickable" onclick="jumpToPath('~/Library/Developer/Xcode/DerivedData')">
+                      <div class="apple-ico ico-pink">X</div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">Xcode / DerivedData <span class="mini-tag tag-purple">AI 建议删除</span></div>
+                        <div class="apple-row-sub">总计 44.2 GB，9 天未修改；移入废纸篓不丢失代码与配置</div>
+                      </div>
+                      <div class="apple-row-trailing"><span>定位</span><span class="apple-chevron">›</span></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Native macOS Settings Grouped List for Silent Patrol (Real Interactive Switches, Zero Nested Boxes!) -->
+                <div class="apple-section">
+                  <div class="apple-section-label"><span>静默增量巡检与状态栏保活</span><span>更改实时生效</span></div>
+                  <div class="apple-group">
+                    <div class="apple-row">
+                      <div class="apple-ico ico-indigo"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">每日 03:00 自动增量扫描</div>
+                        <div class="apple-row-sub">关闭主窗口后仍由状态栏后台进程触发，错过时在条件满足后补扫</div>
+                      </div>
+                      <div class="apple-row-trailing">
+                        <button class="dock-switch on" data-setting-toggle="daily" role="switch" aria-checked="true"><span class="sw-track"><span class="sw-thumb"></span></span></button>
+                      </div>
+                    </div>
+                    <div class="apple-row">
+                      <div class="apple-ico ico-green"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">仅接通电源且空闲 2 分钟后运行</div>
+                        <div class="apple-row-sub">避免在电池供电或高负载编码时占用磁盘 I/O</div>
+                      </div>
+                      <div class="apple-row-trailing">
+                        <button class="dock-switch on" data-setting-toggle="power" role="switch" aria-checked="true"><span class="sw-track"><span class="sw-thumb"></span></span></button>
+                      </div>
+                    </div>
+                    <div class="apple-row">
+                      <div class="apple-ico ico-blue">✦</div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">扫描完成后自动调用常驻 dsh 分析</div>
+                        <div class="apple-row-sub">仅发送脱敏编号与增长统计；反向工具调用权限一律返回 cancelled</div>
+                      </div>
+                      <div class="apple-row-trailing">
+                        <button class="dock-switch" data-setting-toggle="autoai" role="switch" aria-checked="false"><span class="sw-track"><span class="sw-thumb"></span></span></button>
+                      </div>
+                    </div>
+                    <div class="apple-row">
+                      <div class="apple-ico ico-gray"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></div>
+                      <div class="apple-row-body">
+                        <div class="apple-row-title">引擎状态 · FSEvents + 常驻 dsh (ACP)</div>
+                        <div class="apple-row-sub">上次增量校准 0.8s · 常驻会话冷启 1.2s · 闲置 10 分钟自动休眠释放内存</div>
+                      </div>
+                      <div class="apple-row-trailing"><span class="mini-tag tag-green">运行就绪</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </main>
+
+          <!-- X-Ray Layer -->
+          <div class="xray-layer">
+            <div class="xray-box" style="top:8px;left:8px;width:212px;bottom:8px;border-radius:16px;"></div>
+            <div class="xray-tag" style="top:18px;left:18px;">L2 悬浮玻璃侧栏 · R=16 / pad=8 → 内项 R=8</div>
+            <div class="xray-box" style="top:11px;left:50%;transform:translateX(-110px);width:340px;height:44px;border-radius:22px;"></div>
+            <div class="xray-tag" style="top:62px;left:50%;transform:translateX(-85px);">L3 存储灵动岛 · 零位移悬浮 + 弹簧双活分裂</div>
+            <div class="xray-tag" style="bottom:64px;left:50%;transform:translateX(-75px);">L2.5 底部悬浮筛选胶囊 · 渐进模糊滚边</div>
+            <div class="xray-tag" style="top:150px;right:24px;">L3 按需毛玻璃检查器 · 空态零占位</div>
+            <div class="xray-tag" style="bottom:18px;left:18px;">同心圆角: 窗口 R=24 = 容器 R=16 + 间距 8</div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- ══ SECTION 3: SWIFTUI ENGINEERING TOKENS ══ -->
+    <section id="swiftui">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">SwiftUI Implementation Specs</div>
+          <h2 class="sec-title">macOS 原生 SwiftUI 落地规范</h2>
+        </div>
+        <p class="sec-desc">零第三方 UI 库依赖，直接对应 `Sources/MyStorageManager/` 改造所需的核心材质、同心圆角与灵动岛弹簧动效 Token。</p>
+      </div>
+
+      <div class="tokens-grid">
+        <div class="token-card">
+          <h4>1. 同心圆角与玻璃描边 Token</h4>
+          <div class="token-code">enum SpatialMetrics {
+  static let windowRadius: CGFloat = 24
+  static let outerInset: CGFloat = 8
+  static let panelRadius: CGFloat = 16 // 24 - 8
+  static let itemRadius: CGFloat = 8   // 16 - 8
+  static let islandExpandedR: CGFloat = 28
+}
+
+// 统一连续曲率超椭圆 + 0.5pt Specular Rim
+RoundedRectangle(cornerRadius: 16, style: .continuous)
+  .fill(.regularMaterial)
+  .overlay(
+    RoundedRectangle(cornerRadius: 16, style: .continuous)
+      .strokeBorder(.white.opacity(0.22), lineWidth: 0.5)
+  )</div>
+        </div>
+
+        <div class="token-card">
+          <h4>2. 灵动岛弹簧与双活形态机</h4>
+          <div class="token-code">enum IslandPresentation: Equatable {
+  case compactIdle(freeBytes: Int64)
+  case liveActivity(title: String, progress: Double?)
+  case splitDual(activity: String, queueCount: Int)
+  case expandedHub
+  case reclaimedPulse(bytes: Int64)
+}
+
+static let islandSpring = Animation.spring(
+  response: 0.42,
+  dampingFraction: 0.80,
+  blendDuration: 0.1
+)</div>
+        </div>
+
+        <div class="token-card">
+          <h4>3. 顶部渐进模糊滚边与按需检查器</h4>
+          <div class="token-code">// RootView ZStack 分层，移除 DiskStatusBar 推挤
+ZStack(alignment: .top) {
+  MainStageView()
+    .safeAreaInset(edge: .bottom) {
+      FloatingFilterDock()
+    }
+  StorageDynamicIsland(state: model.islandState)
+    .padding(.top, 10)
+    .zIndex(40)
+}
+// 空态零占位：仅在 !diskSelection.isEmpty 时滑入
+if !model.diskSelection.isEmpty {
+  FloatingGlassInspector()
+    .transition(.move(edge: .trailing)
+      .combined(with: .opacity))
+}</div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+<script>
+(function() {
+  /* ══ LAB 1: Z-AXIS EXPLODED STACK ══ */
+  const zSlider = document.getElementById('zSlider');
+  const zVal = document.getElementById('zVal');
+  const zStack = document.getElementById('zStack');
+  const zL1 = document.getElementById('zL1');
+  const zL2 = document.getElementById('zL2');
+  const zL3a = document.getElementById('zL3a');
+  const zL3b = document.getElementById('zL3b');
+  function updateZ() {
+    const t = Number(zSlider.value) / 100;
+    zVal.textContent = zSlider.value + '%';
+    const rx = (t * 48).toFixed(1);
+    const rz = (t * -26).toFixed(1);
+    zStack.style.transform = `rotateX(${rx}deg) rotateZ(${rz}deg) scale(${(1 - t * 0.08).toFixed(2)})`;
+    zL1.style.transform = `translateZ(${(t * 22).toFixed(1)}px)`;
+    zL2.style.transform = `translateZ(${(t * 46).toFixed(1)}px)`;
+    zL3a.style.transform = `translateZ(${(t * 72).toFixed(1)}px)`;
+    zL3b.style.transform = `translateZ(${(t * 68).toFixed(1)}px)`;
+  }
+  zSlider.addEventListener('input', updateZ);
+  updateZ();
+
+  /* ══ LAB 2: GLASS OPTICAL LAB ══ */
+  const blurSlider = document.getElementById('blurSlider');
+  const satSlider = document.getElementById('satSlider');
+  const rimSlider = document.getElementById('rimSlider');
+  const glassLens = document.getElementById('glassLens');
+  function updateGlass() {
+    const b = blurSlider.value;
+    const s = satSlider.value;
+    const r = rimSlider.value / 100;
+    document.getElementById('blurVal').textContent = b + 'px';
+    document.getElementById('satVal').textContent = s + '%';
+    document.getElementById('rimVal').textContent = rimSlider.value + '%';
+    glassLens.style.backdropFilter = `blur(${b}px) saturate(${s}%)`;
+    glassLens.style.webkitBackdropFilter = `blur(${b}px) saturate(${s}%)`;
+    glassLens.style.boxShadow = `0 14px 36px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,${r.toFixed(2)})`;
+    glassLens.style.borderColor = `rgba(255,255,255,${(r * 0.55).toFixed(2)})`;
+  }
+  [blurSlider, satSlider, rimSlider].forEach(el => el.addEventListener('input', updateGlass));
+  updateGlass();
+
+  /* ══ LAB 3: TABULAR VS PROPORTIONAL COUNTER ══ */
+  const samples = ['11.11 GB', '88.88 GB', '14.19 GB', '68.42 GB', '11.01 GB', '94.87 GB'];
+  let sIdx = 0;
+  setInterval(() => {
+    sIdx = (sIdx + 1) % samples.length;
+    document.getElementById('propCounter').textContent = samples[sIdx];
+    document.getElementById('tabCounter').textContent = samples[sIdx];
+  }, 650);
+
+  /* ══ LAB 4: CONCENTRIC CORNER CALCULATOR ══ */
+  const rOuterSlider = document.getElementById('rOuterSlider');
+  const padSlider = document.getElementById('padSlider');
+  function updateConc() {
+    const R = Number(rOuterSlider.value);
+    const d = Number(padSlider.value);
+    const r = Math.max(4, R - d);
+    document.getElementById('rOuterVal').textContent = R + 'px';
+    document.getElementById('padVal').textContent = d + 'px';
+    document.getElementById('concFormulaBadge').textContent = `${R} = ${r} + ${d}`;
+    const go = document.getElementById('concGoodOuter');
+    const gi = document.getElementById('concGoodInner');
+    const bo = document.getElementById('concBadOuter');
+    const bi = document.getElementById('concBadInner');
+    go.style.borderRadius = R + 'px'; go.style.padding = d + 'px';
+    gi.style.borderRadius = r + 'px';
+    bo.style.borderRadius = R + 'px'; bo.style.padding = d + 'px';
+    bi.style.borderRadius = R + 'px';
+    document.getElementById('concGoodTxt').textContent = `外 ${R}px / 距 ${d}px → 内 ${r}px`;
+    document.getElementById('concBadTxt').textContent = `外 ${R}px / 内 ${R}px → 四角挤压`;
+  }
+  [rOuterSlider, padSlider].forEach(el => el.addEventListener('input', updateConc));
+  updateConc();
+
+  /* ══ LAB 5: MINI DYNAMIC ISLAND PLAYGROUND ══ */
+  const miniAnchor = document.getElementById('miniDiAnchor');
+  const miniPill = document.getElementById('miniDiPill');
+  function setMiniDi(mode) {
+    miniAnchor.classList.toggle('split', mode === 'split');
+    miniPill.className = 'mini-di-pill' + (mode === 'scan' || mode === 'split' ? ' scan' : mode === 'expanded' ? ' expanded' : mode === 'done' ? ' done' : '');
+    if (mode === 'idle') {
+      miniPill.innerHTML = `<span>● Macintosh HD</span><span class="tnum" style="color:var(--cyan)">72.2G 可用</span>`;
+    } else if (mode === 'scan' || mode === 'split') {
+      miniPill.innerHTML = `<span style="display:flex;align-items:center;gap:6px;"><span class="wave-bars"><span></span><span></span><span></span><span></span></span>FSEvents 增量</span><span class="tnum" style="color:var(--cyan)">68% · 0.6s</span>`;
+    } else if (mode === 'expanded') {
+      miniPill.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Macintosh HD · 控制中枢</span>
+          <span class="tnum" style="color:var(--cyan)">72.2 GB 可用</span>
+        </div>
+        <div class="comp-bar" style="margin:6px 0;height:8px;">
+          <div style="width:28%;background:#0a84ff"></div><div style="width:22%;background:#7d7aff"></div><div style="width:18%;background:#ff375f"></div><div style="width:16%;background:#ff9f0a"></div><div style="width:16%;background:rgba(255,255,255,0.2)"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:rgba(255,255,255,0.65);">
+          <span>近 7 天净增 +32.9 GB (.gradle 占比 38.2%)</span>
+          <span style="color:#ff9f0a;font-weight:700">待清理 75.4G ›</span>
+        </div>`;
+    } else if (mode === 'done') {
+      miniPill.innerHTML = `<span style="color:var(--green)">✓ 安全释放完成</span><span class="tnum" style="color:var(--green)">+18.4 GB</span>`;
+    }
+  }
+  document.querySelectorAll('#miniDiControls button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#miniDiControls button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      setMiniDi(btn.dataset.m);
+    });
+  });
+  setMiniDi('idle');
+
+  /* ═══════════════════════════════════════════════════════════════
+     FULL-SIZE PROTOTYPE CONTROLLER
+     ═══════════════════════════════════════════════════════════════ */
+  const treeData = [
+    {
+      path: '~/.gradle', name: '.gradle', sizeGB: 68.4, share: 14.2,
+      deltas: { '7d': 12.6, 'last': 3.4, '30d': 21.8 }, contrib: 38.2,
+      verdict: 'rule', verdictLabel: '版本保留 · 可清 31.2G', verdictTag: 'tag-blue',
+      cleanableGB: 31.2, queued: true, locked: false, watched: true, expanded: true,
+      iconBg: 'rgba(10,132,255,0.18)', iconColor: '#38bdf8',
+      ruleInfo: 'Gradle Wrapper & Caches（保留最新 2 版 + 仓库引用版）',
+      ai: {
+        verdict: '部分可清', summary: '包含 3 个未被本机 Git 仓库引用的旧版 Gradle 缓存（8.4 / 8.6 / 8.7），可按版本规则安全清理 31.2 GB。',
+        what: 'Gradle 构建工具链与依赖缓存', from: 'Android / Kotlin 多项目构建生成',
+        impact: '仅移除未引用旧版，活跃项目下次构建零重下',
+        reasons: ['8.11 与 8.14 被 4 个活跃仓库引用，已自动保留', '旧版 daemon 日志超过 30 天未访问']
+      },
+      children: [
+        {
+          path: '~/.gradle/caches/modules-2', name: 'caches/modules-2', sizeGB: 37.2, share: 54.4,
+          deltas: { '7d': 4.1, 'last': 1.2, '30d': 8.5 }, contrib: 12.4,
+          verdict: 'keep', verdictLabel: '活跃引用 · 保留', verdictTag: 'tag-muted',
+          cleanableGB: 0, queued: false, locked: false, watched: false,
+          iconBg: 'rgba(100,210,255,0.15)', iconColor: '#64d2ff',
+          ai: { verdict: '建议保留', summary: '近期持续读写，删除会导致 4 个仓库重新拉取依赖。', what: 'Maven / Gradle 依赖包缓存', from: 'Gradle 同步', impact: '重新下载耗时长且占带宽', reasons: ['2 小时前有修改记录'] }
+        },
+        {
+          path: '~/.gradle/wrapper/dists', name: 'wrapper/dists (3 旧版)', sizeGB: 31.2, share: 45.6,
+          deltas: { '7d': 8.5, 'last': 2.2, '30d': 13.3 }, contrib: 25.8,
+          verdict: 'rule', verdictLabel: '可清理 31.2G', verdictTag: 'tag-blue',
+          cleanableGB: 31.2, queued: true, locked: false, watched: false,
+          iconBg: 'rgba(10,132,255,0.18)', iconColor: '#0a84ff',
+          ruleInfo: 'versioned 规则：保留最新 2 版，清理第 3~5 旧未引用版本'
+        }
+      ]
+    },
+    {
+      path: '~/Library/Developer/Xcode/DerivedData', name: 'Xcode / DerivedData', sizeGB: 44.2, share: 9.2,
+      deltas: { '7d': 8.9, 'last': 2.1, '30d': 18.4 }, contrib: 27.0,
+      verdict: 'aiDelete', verdictLabel: 'AI 建议删除', verdictTag: 'tag-purple',
+      cleanableGB: 44.2, queued: true, locked: false, watched: false, expanded: false,
+      iconBg: 'rgba(255,55,95,0.18)', iconColor: '#ff375f',
+      ai: {
+        verdict: '建议删除', summary: '完全可再生的 Xcode 中间构建索引与符号产物，9 天未修改，移入废纸篓无数据风险。',
+        what: 'Xcode 编译中间产物与索引库', from: 'iOS / macOS 本地构建',
+        impact: '下次打开工程仅需重新增量编译，不丢代码与配置',
+        reasons: ['命中 aged 规则 (>7 天未活跃)', '历史清理 3 次均无异常']
+      }
+    },
+    {
+      path: '~/code/monorepo', name: 'code / monorepo', sizeGB: 52.6, share: 10.9,
+      deltas: { '7d': 4.1, 'last': 0.8, '30d': 9.2 }, contrib: 12.5,
+      verdict: 'git', verdictLabel: 'Git · 4 worktrees', verdictTag: 'tag-orange',
+      cleanableGB: 0, queued: false, locked: false, watched: true, expanded: false,
+      iconBg: 'rgba(125,122,255,0.2)', iconColor: '#a78bfa',
+      gitInfo: { state: '有修改 2', branch: 'main', repo: 'monorepo-core', desc: '普通路径清理已拦截；请前往 Git 页经 ls-remote 核实后移除闲置 worktree（可省 12.4 GB）。' },
+      children: [
+        {
+          path: '~/code/monorepo/.git', name: '.git', sizeGB: 18.4, share: 35.0,
+          deltas: { '7d': 0.9, 'last': 0.2, '30d': 2.4 }, contrib: 2.7,
+          verdict: 'forbid', verdictLabel: '仓库数据 · 禁单删', verdictTag: 'tag-red',
+          cleanableGB: 0, queued: false, locked: true, watched: false,
+          iconBg: 'rgba(255,69,58,0.16)', iconColor: '#ff453a',
+          gitInfo: { state: '仓库数据', branch: 'shared', repo: 'monorepo-core', desc: '提交历史和 pack 对象库，禁止单独删除，可在 Git 页执行安全瘦身。' }
+        },
+        {
+          path: '~/code/monorepo/build', name: 'build/', sizeGB: 9.8, share: 18.6,
+          deltas: { '7d': 3.2, 'last': 0.6, '30d': 6.8 }, contrib: 9.7,
+          verdict: 'aiDelete', verdictLabel: '已忽略 · 构建产物', verdictTag: 'tag-blue',
+          cleanableGB: 9.8, queued: false, locked: false, watched: false,
+          iconBg: 'rgba(10,132,255,0.16)', iconColor: '#38bdf8',
+          gitInfo: { state: '已忽略', branch: 'main', repo: 'monorepo-core', desc: '命中 .gitignore 第 3 行 build/：可安全重建。' }
+        }
+      ]
+    },
+    {
+      path: '~/.npm', name: '.npm', sizeGB: 24.7, share: 5.1,
+      deltas: { '7d': 2.9, 'last': 0.4, '30d': 5.1 }, contrib: 8.8,
+      verdict: 'review', verdictLabel: '含陈旧缓存 · 需核实', verdictTag: 'tag-orange',
+      cleanableGB: 14.5, queued: false, locked: false, watched: false, expanded: false,
+      iconBg: 'rgba(255,159,10,0.18)', iconColor: '#ff9f0a',
+      ruleInfo: '包含 21.8 GB 早于上次清理的旧缓存条目，建议按时间过期清理 _npx'
+    },
+    {
+      path: '~/.konan', name: '.konan', sizeGB: 16.9, share: 3.5,
+      deltas: { '7d': 3.3, 'last': 0.0, '30d': 16.9 }, contrib: 10.0,
+      verdict: 'keep', verdictLabel: '回涨 · 6版均被引用', verdictTag: 'tag-orange',
+      cleanableGB: 0, queued: false, locked: false, watched: true, expanded: false,
+      iconBg: 'rgba(48,209,88,0.18)', iconColor: '#30d158',
+      ai: {
+        verdict: '建议保留', summary: '31 天前整删 13.6 GB 后已全量回涨至 16.9 GB；全部 6 个版本正被本机仓库或旧 worktree 引用。',
+        what: 'Kotlin/Native 预构建工具链', from: 'KMP 跨端编译自动下载',
+        impact: '直接删除将触发全量重新下载',
+        reasons: ['6/6 版本均命中仓库引用索引', '建议先清理 21 天未活动的旧 worktree']
+      }
+    },
+    {
+      path: '~/Documents', name: 'Documents', sizeGB: 38.5, share: 8.0,
+      deltas: { '7d': 0.4, 'last': 0.1, '30d': 1.8 }, contrib: 1.2,
+      verdict: 'forbid', verdictLabel: '永久保护', verdictTag: 'tag-red',
+      cleanableGB: 0, queued: false, locked: true, watched: false, expanded: false,
+      iconBg: 'rgba(148,163,184,0.2)', iconColor: '#94a3b8',
+      ai: { verdict: '禁止删除', summary: '用户个人文档根目录，受系统级保护锁约束。', what: '个人文档', from: '手动存储', impact: '不可逆丢失', reasons: ['命中 ProtectedPaths 永久保护规则'] }
+    }
+  ];
+
+  const state = {
+    page: 'disk', islandMode: 'idle', selectedPath: '~/.gradle',
+    period: '7d', changesOnly: false, cleanableOnly: false, query: '',
+    freeGB: 72.2, reclaimedGB: 0, aiExpanded: false, scanProgress: 64
+  };
+
+  const stage = document.getElementById('macStage');
+  const win = document.getElementById('macWindow');
+  const mainStage = document.getElementById('mainStage');
+  const islandAnchor = document.getElementById('islandAnchor');
+  const island = document.getElementById('dynamicIsland');
+  const islandLeft = document.getElementById('islandLeft');
+  const islandRight = document.getElementById('islandRight');
+  const treeBody = document.getElementById('treeBody');
+  const inspectorBody = document.getElementById('inspectorBody');
+  const inspectorFooter = document.getElementById('inspectorFooter');
+
+  function flatten(nodes, depth = 0, out = []) {
+    for (const n of nodes) {
+      out.push({ node: n, depth });
+      if (n.expanded && n.children) flatten(n.children, depth + 1, out);
+    }
+    return out;
+  }
+  function findNode(path, nodes = treeData) {
+    for (const n of nodes) {
+      if (n.path === path) return n;
+      if (n.children) { const h = findNode(path, n.children); if (h) return h; }
+    }
+    return null;
+  }
+  function getQueuedNodes() {
+    const all = [];
+    const walk = (arr) => arr.forEach(n => {
+      if (n.queued && n.path !== '~/.gradle') all.push(n);
+      if (n.children) walk(n.children);
+    });
+    walk(treeData);
+    return all;
+  }
+  function queueStats() {
+    const items = getQueuedNodes();
+    return { count: items.length, gb: items.reduce((s, x) => s + (x.cleanableGB || x.sizeGB), 0) };
+  }
+
+  function renderIsland() {
+    const q = queueStats();
+    document.getElementById('navQueueCount').textContent = q.count;
+    document.getElementById('navFreePill').textContent = state.freeGB.toFixed(1) + 'G';
+    document.getElementById('mbFreeLabel').textContent = state.freeGB.toFixed(1) + 'G';
+    document.getElementById('mbPopFree').textContent = state.freeGB.toFixed(1) + ' GB 可用';
+    document.getElementById('mbQueueCnt').textContent = q.count;
+    document.getElementById('mbQueueGb').textContent = q.gb.toFixed(1) + ' GB';
+    document.getElementById('islandFreeText').textContent = state.freeGB.toFixed(1) + 'G';
+    document.getElementById('islandQueueBytes').textContent = q.gb.toFixed(1) + ' GB';
+    document.getElementById('islandQueueMeta').textContent = `${q.count} 项已就绪 · 默认移入废纸篓`;
+    document.getElementById('satText').textContent = `待清理 ${q.count} 项 · ${q.gb.toFixed(1)}G`;
+
+    island.classList.remove('state-scanning', 'state-done', 'expanded');
+    islandAnchor.classList.remove('has-satellite');
+    document.querySelectorAll('[data-island]').forEach(b => b.classList.toggle('active', b.dataset.island === state.islandMode));
+
+    if (state.islandMode === 'expanded') {
+      island.classList.add('expanded');
+      islandLeft.innerHTML = `<div class="ring-wrap"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2.6"/><circle cx="12" cy="12" r="9" fill="none" stroke="#38bdf8" stroke-width="2.6" stroke-dasharray="56.5" stroke-dashoffset="11" stroke-linecap="round"/></svg></div><span class="island-title">存储灵动岛 · 空间控制中枢</span>`;
+      islandRight.innerHTML = `<span class="island-metric tnum">${state.freeGB.toFixed(1)} GB 可用</span>`;
+      return;
+    }
+    if (state.islandMode === 'scanning' || state.islandMode === 'split') {
+      island.classList.add('state-scanning');
+      if (state.islandMode === 'split' && q.count > 0) islandAnchor.classList.add('has-satellite');
+      islandLeft.innerHTML = `<div class="wave-bars"><span></span><span></span><span></span><span></span></div><span class="island-title">FSEvents 增量校准</span><span class="island-sub tnum">~/.gradle/caches…</span>`;
+      islandRight.innerHTML = `<span class="island-metric tnum">${state.scanProgress}% · 0.6s</span>`;
+      return;
+    }
+    if (state.islandMode === 'done') {
+      island.classList.add('state-done');
+      const amt = state.reclaimedGB > 0 ? state.reclaimedGB.toFixed(1) : '18.4';
+      islandLeft.innerHTML = `<span style="color:#30d158;font-size:14px;font-weight:800">✓</span><span class="island-title">安全释放完成</span><span class="island-sub">已写入历史快照</span>`;
+      islandRight.innerHTML = `<span class="island-metric green tnum">+${amt} GB</span>`;
+      return;
+    }
+    islandLeft.innerHTML = `<div class="ring-wrap"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="2.6"/><circle cx="12" cy="12" r="9" fill="none" stroke="#64d2ff" stroke-width="2.6" stroke-dasharray="56.5" stroke-dashoffset="9" stroke-linecap="round"/></svg></div><span class="island-title">Macintosh HD</span><span class="island-sub">· 点击展开</span>`;
+    islandRight.innerHTML = `<span class="island-metric tnum">${state.freeGB.toFixed(1)} GB 可用</span>`;
+  }
+
+  function nodeMatches(node, q) {
+    const d = node.deltas[state.period] || 0;
+    const selfOk =
+      (!state.changesOnly || d !== 0) &&
+      (!state.cleanableOnly || node.cleanableGB > 0) &&
+      (!q || node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q));
+    if (selfOk) return true;
+    if (node.children) return node.children.some(c => nodeMatches(c, q));
+    return false;
+  }
+
+  const SF = {
+    lock: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+    unlock: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>',
+    starFill: '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><polygon points="12 2.5 14.9 8.4 21.4 9.3 16.7 13.9 17.8 20.4 12 17.3 6.2 20.4 7.3 13.9 2.6 9.3 9.1 8.4 12 2.5"/></svg>',
+    starOutline: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><polygon points="12 2.5 14.9 8.4 21.4 9.3 16.7 13.9 17.8 20.4 12 17.3 6.2 20.4 7.3 13.9 2.6 9.3 9.1 8.4 12 2.5"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>'
+  };
+
+  function renderTreeNodeHTML(node, depth, q) {
+    if (!nodeMatches(node, q)) return '';
+    const d = node.deltas[state.period] || 0;
+    const isSel = state.selectedPath === node.path;
+    const hasKids = node.children && node.children.length > 0;
+    const deltaHtml = d > 0
+      ? `<span class="delta-up tnum">+${d.toFixed(1)} GB</span><span class="contrib-badge tnum">${node.contrib.toFixed(1)}%</span>`
+      : `<span class="delta-flat">—</span>`;
+    const childrenHtml = hasKids
+      ? `<div class="tree-children-wrap ${node.expanded ? 'open' : ''}" data-children-of="${node.path}">
+           <div class="tree-children-inner">${node.children.map(c => renderTreeNodeHTML(c, depth + 1, q)).join('')}</div>
+         </div>`
+      : '';
+    return `
+      <div class="tree-node">
+        <div class="tree-row ${isSel ? 'selected' : ''}" data-path="${node.path}">
+          <div class="cell-name" style="padding-left:${depth * 22}px">
+            ${hasKids ? `<button class="chev-btn ${node.expanded ? 'open' : ''}" data-toggle="${node.path}" aria-label="展开或收起">▸</button>` : `<span class="chev-placeholder"></span>`}
+            <span class="folder-ico" style="background:${node.iconBg};color:${node.iconColor}"><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M3 6a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z"/></svg></span>
+            <div class="fname-wrap">
+              <span class="fname">${node.name}</span>
+              ${node.locked ? `<span style="display:inline-flex;color:var(--m-ink-2)" title="已保护">${SF.lock}</span>` : ''}
+              ${node.watched ? `<span style="display:inline-flex;color:var(--accent-orange)" title="已关注">${SF.starFill}</span>` : ''}
+              ${node.queued ? '<span class="mini-tag tag-orange">待清</span>' : ''}
+            </div>
+          </div>
+          <div class="cell-size tnum">${node.sizeGB.toFixed(1)} GB</div>
+          <div class="share-bar-wrap tnum"><div class="share-track"><div class="share-fill" style="width:${Math.min(100, node.share * 3.5)}%"></div></div><span>${node.share.toFixed(1)}%</span></div>
+          <div class="cell-delta">${deltaHtml}</div>
+          <div><span class="mini-tag ${node.verdictTag}">${node.verdictLabel}</span></div>
+        </div>
+        ${childrenHtml}
+      </div>`;
+  }
+
+  function renderTree() {
+    const q = state.query.trim().toLowerCase();
+    const pNames = { '7d': '· 近 7 天对比', 'last': '· 较上次快照', '30d': '· 近 30 天对比' };
+    document.getElementById('periodChip').textContent = pNames[state.period];
+    const html = treeData.map(n => renderTreeNodeHTML(n, 0, q)).join('');
+    treeBody.innerHTML = html || `<div style="text-align:center;padding:64px 20px;color:var(--m-ink-2);">没有符合当前筛选条件的目录</div>`;
+  }
+
+  function renderInspector() {
+    if (!state.selectedPath) { mainStage.classList.remove('inspector-open'); return; }
+    const node = findNode(state.selectedPath);
+    if (!node) { mainStage.classList.remove('inspector-open'); return; }
+    mainStage.classList.add('inspector-open');
+    const d = node.deltas[state.period] || 0;
+
+    let verdictBlock = '';
+    if (node.ai) {
+      verdictBlock = `
+        <div class="insp-card">
+          <div class="insp-card-title"><span>✦ AI 结论</span><span class="mini-tag ${node.verdictTag}">${node.ai.verdict}</span></div>
+          <div style="font-size:12.5px;line-height:1.55;margin-bottom:8px;">${node.ai.summary}</div>
+          ${state.aiExpanded ? `
+            <div style="font-size:11.5px;color:var(--m-ink-2);display:flex;flex-direction:column;gap:4px;padding-top:7px;border-top:1px solid var(--hairline);margin-bottom:8px;">
+              <div><b style="color:var(--m-ink)">是什么：</b>${node.ai.what}</div>
+              <div><b style="color:var(--m-ink)">从哪来：</b>${node.ai.from}</div>
+              <div><b style="color:var(--m-ink)">删了会怎样：</b>${node.ai.impact}</div>
+              <div><b style="color:var(--m-ink)">依据：</b>${node.ai.reasons.join('；')}</div>
+            </div>` : ''}
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+            <button style="color:var(--accent-blue);font-weight:600" id="toggleAiReason">${state.aiExpanded ? '收起依据' : '展开依据 ›'}</button>
+            <button style="color:var(--m-ink-2)" id="rerunAiBtn">重新分析</button>
+          </div>
+        </div>`;
+    } else if (node.ruleInfo) {
+      verdictBlock = `<div class="insp-card"><div class="insp-card-title"><span>规则命中</span><span class="mini-tag tag-blue">可安全清理</span></div><div style="font-size:12.5px;line-height:1.5;margin-bottom:8px;">${node.ruleInfo}</div><button class="btn-full btn-subtle" id="rerunAiBtn">✦ 追加 AI 深度分析</button></div>`;
+    } else {
+      verdictBlock = `<div class="insp-card"><div class="insp-card-title"><span>清理建议</span><span class="mini-tag tag-muted">待分析</span></div><div style="font-size:12px;color:var(--m-ink-2);margin-bottom:8px;">尚未调用模型，可发送两层脱敏元数据获取删除风险结论。</div><button class="btn-full btn-primary" id="rerunAiBtn">✦ 常驻 dsh AI 分析</button></div>`;
+    }
+
+    const gitBlock = node.gitInfo ? `<div class="insp-card"><div class="insp-card-title"><span>GIT 上下文</span><span class="mini-tag tag-orange">${node.gitInfo.state}</span></div><div style="font-size:12px;color:var(--m-ink-2);line-height:1.5;margin-bottom:6px;">${node.gitInfo.desc}</div><button style="color:var(--accent-indigo);font-size:11.5px;font-weight:600" id="jumpGitBtn">前往 Git 仓库页处理 (${node.gitInfo.repo}) ›</button></div>` : '';
+
+    inspectorBody.innerHTML = `
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <div style="font-size:16px;font-weight:700;letter-spacing:-0.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${node.name}</div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button class="icon-glass-btn" style="height:28px;width:28px;padding:0;justify-content:center;color:${node.locked ? 'var(--accent-indigo)' : 'var(--m-ink-2)'}" id="inspLockBtn" title="${node.locked ? '解除保护锁' : '添加保护锁'}">${node.locked ? SF.lock : SF.unlock}</button>
+            <button class="icon-glass-btn" style="height:28px;width:28px;padding:0;justify-content:center;color:${node.watched ? 'var(--accent-orange)' : 'var(--m-ink-2)'}" id="inspStarBtn" title="${node.watched ? '取消关注' : '加入关注'}">${node.watched ? SF.starFill : SF.starOutline}</button>
+          </div>
+        </div>
+        <div style="font-size:11px;color:var(--m-ink-3);margin-top:3px;word-break:break-all;">${node.path}</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="insp-card" style="padding:9px 10px;"><div style="font-size:10.5px;color:var(--m-ink-3)">当前占用</div><div style="font-size:17px;font-weight:700;margin-top:2px;" class="tnum">${node.sizeGB.toFixed(1)} GB</div></div>
+        <div class="insp-card" style="padding:9px 10px;"><div style="font-size:10.5px;color:var(--m-ink-3)">周期增量</div><div style="font-size:17px;font-weight:700;margin-top:2px;color:${d > 0 ? 'var(--accent-orange)' : 'var(--m-ink-2)'}" class="tnum">${d > 0 ? '+' + d.toFixed(1) + ' GB' : '—'}</div></div>
+      </div>
+      ${verdictBlock}${gitBlock}
+      <div class="insp-card"><div class="insp-card-title"><span>实测历史</span></div><div style="font-size:12px;color:var(--m-ink-2);">上次扫描快照 #42 · 仅记录元数据，支持点击对比历史回涨。</div></div>`;
+
+    const canQueue = !node.locked && node.verdict !== 'forbid' && node.verdict !== 'git';
+    inspectorFooter.innerHTML = canQueue
+      ? `<button class="btn-full ${node.queued ? 'btn-subtle' : 'btn-orange'}" id="inspQueueBtn">${node.queued ? '移出待清理' : '+ 加入待清理清单'}</button><button class="btn-full btn-subtle" style="flex:0.65" onclick="simulateAction('已在 Finder 中定位 ' + '${node.path}')">Finder</button>`
+      : `<button class="btn-full btn-subtle" disabled style="opacity:0.55">受保护 / 走 Git 专页处理</button>`;
+
+    const tr = document.getElementById('toggleAiReason'); if (tr) tr.onclick = () => { state.aiExpanded = !state.aiExpanded; renderInspector(); };
+    const rr = document.getElementById('rerunAiBtn'); if (rr) rr.onclick = () => runLiveAI(node);
+    const jg = document.getElementById('jumpGitBtn'); if (jg) jg.onclick = () => switchPage('git');
+    document.getElementById('inspLockBtn').onclick = () => { node.locked = !node.locked; if (node.locked) node.queued = false; renderAll(); };
+    document.getElementById('inspStarBtn').onclick = () => { node.watched = !node.watched; renderAll(); };
+    const qb = document.getElementById('inspQueueBtn');
+    if (qb) qb.onclick = () => { node.queued = !node.queued; if (node.queued) state.islandMode = 'split'; renderAll(); };
+  }
+
+  function renderCleanupPage() {
+    const items = getQueuedNodes();
+    const wrap = document.getElementById('cleanupPageList');
+    if (!items.length) {
+      wrap.innerHTML = `<div class="apple-group" style="text-align:center;padding:48px 24px;color:var(--m-ink-2)">待清理清单为空 · 可在「磁盘空间」加入或由规则自动生成</div>`;
+      return;
+    }
+    const total = items.reduce((s, x) => s + (x.cleanableGB || x.sizeGB), 0);
+    wrap.innerHTML = `
+      <div class="intel-hero" style="background:linear-gradient(135deg, rgba(255,159,10,0.16), rgba(255,69,58,0.08));border-color:rgba(255,159,10,0.34);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+          <div>
+            <div style="font-size:11.5px;color:var(--accent-orange);font-weight:700;">待执行安全清理</div>
+            <div style="font-size:26px;font-weight:700;letter-spacing:-0.03em;margin:2px 0;" class="tnum">${total.toFixed(1)} GB</div>
+            <div style="font-size:11.5px;color:var(--m-ink-2);">清理后直接局部回写缓存并生成清理后快照，无需重扫全盘</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="dock-segmented" id="cleanModeSeg">
+              <span class="seg-slider" id="cleanModeSlider"></span>
+              <button class="seg-opt active" data-cmode="trash">移入废纸篓</button>
+              <button class="seg-opt" data-cmode="direct">直接删除</button>
+            </div>
+            <button class="island-btn orange" id="execCleanupInner">立即执行</button>
+          </div>
+        </div>
+      </div>
+      <div class="apple-section">
+        <div class="apple-section-label"><span>已加入清单 · ${items.length} 个文件夹</span><span>逐项实测清理前后字节</span></div>
+        <div class="apple-group">
+          ${items.map(it => `
+            <div class="apple-row">
+              <div class="apple-ico ico-orange">${SF.trash}</div>
+              <div class="apple-row-body">
+                <div class="apple-row-title">${it.name} <span class="mini-tag ${it.verdictTag}">${it.verdictLabel}</span></div>
+                <div class="apple-row-sub">${it.path}</div>
+              </div>
+              <div class="apple-row-trailing">
+                <span class="tnum" style="font-weight:700;color:var(--m-ink)">${(it.cleanableGB || it.sizeGB).toFixed(1)} GB</span>
+                <button class="icon-glass-btn" style="height:26px" onclick="removeQueueItem('${it.path}')">移除</button>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>`;
+    const ex = document.getElementById('execCleanupInner'); if (ex) ex.onclick = executeCleanup;
+    syncSegmentedSlider('cleanModeSeg', 'cleanModeSlider');
+    document.querySelectorAll('#cleanModeSeg .seg-opt').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('#cleanModeSeg .seg-opt').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      syncSegmentedSlider('cleanModeSeg', 'cleanModeSlider');
+    }));
+  }
+
+  window.removeQueueItem = (p) => { const n = findNode(p); if (n) n.queued = false; renderAll(); };
+  window.jumpToPath = (p) => { switchPage('disk'); state.selectedPath = p; state.islandMode = 'idle'; renderAll(); };
+  window.simulateAction = (msg) => {
+    state.islandMode = 'scanning'; renderIsland();
+    islandLeft.innerHTML = `<div class="wave-bars"><span></span><span></span><span></span><span></span></div><span class="island-title">${msg}</span>`;
+    islandRight.innerHTML = `<span class="island-metric tnum">ACP</span>`;
+    setTimeout(() => { state.islandMode = 'done'; renderIsland(); }, 1500);
+  };
+  function runLiveAI(node) {
+    state.islandMode = 'split'; renderIsland();
+    islandLeft.innerHTML = `<div class="wave-bars"><span></span><span></span><span></span><span></span></div><span class="island-title">dsh 分析 ${node.name}</span>`;
+    islandRight.innerHTML = `<span class="island-metric tnum">1.2s</span>`;
+    setTimeout(() => {
+      if (!node.ai) {
+        node.ai = { verdict: '建议删除', summary: '常驻 dsh 完成元数据研判：命中缓存过期特征，未关联活跃 Git 修改，可安全移入废纸篓。', what: '工具链临时缓存目录', from: '本地开发环境自动生成', impact: '可完全按需重新生成', reasons: ['最近修改距今超过 14 天', '不在系统保护路径范围内'] };
+        node.verdict = 'aiDelete'; node.verdictLabel = 'AI 建议删除'; node.verdictTag = 'tag-purple';
+      }
+      state.aiExpanded = true; state.islandMode = 'idle'; renderAll();
+    }, 1250);
+  }
+  function runIncrementalScan() {
+    state.islandMode = queueStats().count > 0 ? 'split' : 'scanning'; state.scanProgress = 20; renderIsland();
+    const t = setInterval(() => {
+      state.scanProgress = Math.min(100, state.scanProgress + 27); renderIsland();
+      if (state.scanProgress >= 100) { clearInterval(t); setTimeout(() => { state.islandMode = 'idle'; renderIsland(); }, 450); }
+    }, 250);
+  }
+  function executeCleanup() {
+    const q = queueStats(); if (!q.count) return;
+    state.islandMode = 'scanning'; renderIsland();
+    islandLeft.innerHTML = `<div class="wave-bars"><span></span><span></span><span></span><span></span></div><span class="island-title">正在移入废纸篓 (${q.count} 项)</span>`;
+    islandRight.innerHTML = `<span class="island-metric orange tnum">${q.gb.toFixed(1)} GB</span>`;
+    setTimeout(() => {
+      state.reclaimedGB = q.gb; state.freeGB += q.gb;
+      getQueuedNodes().forEach(n => { n.queued = false; });
+      state.islandMode = 'done'; renderAll();
+    }, 1200);
+  }
+  /* ── Physical Spring Sliders (Sidebar Tab Indicator + Segmented Control Pill) ── */
+  function syncNavSlider() {
+    const list = document.getElementById('navList');
+    const slider = document.getElementById('navSlider');
+    const active = list && list.querySelector('.nav-item.active');
+    if (!active || !slider) return;
+    slider.style.transform = `translateY(${active.offsetTop}px)`;
+    slider.style.height = active.offsetHeight + 'px';
+  }
+  function syncSegmentedSlider(containerId, sliderId) {
+    const wrap = document.getElementById(containerId);
+    const slider = document.getElementById(sliderId);
+    const active = wrap && wrap.querySelector('.seg-opt.active');
+    if (!active || !slider) return;
+    slider.style.width = active.offsetWidth + 'px';
+    slider.style.transform = `translateX(${active.offsetLeft}px)`;
+  }
+
+  function switchPage(page) {
+    state.page = page;
+    document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.page === page));
+    document.querySelectorAll('.view-pane').forEach(el => el.classList.toggle('active', el.id === 'view-' + page));
+    syncNavSlider();
+    if (page === 'cleanup') renderCleanupPage();
+    if (page === 'disk') requestAnimationFrame(() => syncSegmentedSlider('dockSegmented', 'dockSegSlider'));
+  }
+  function renderAll() {
+    renderIsland();
+    renderTree();
+    renderInspector();
+    if (state.page === 'cleanup') renderCleanupPage();
+    requestAnimationFrame(() => {
+      syncNavSlider();
+      syncSegmentedSlider('dockSegmented', 'dockSegSlider');
+    });
+  }
+
+  // Bind Prototype Events
+  document.querySelectorAll('[data-island]').forEach(btn => btn.addEventListener('click', () => { state.islandMode = btn.dataset.island; if (state.islandMode === 'scanning' || state.islandMode === 'split') state.scanProgress = 68; renderIsland(); }));
+  document.querySelectorAll('[data-theme]').forEach(btn => btn.addEventListener('click', () => { document.querySelectorAll('[data-theme]').forEach(b => b.classList.remove('active')); btn.classList.add('active'); stage.classList.remove('theme-dark', 'theme-light'); stage.classList.add('theme-' + btn.dataset.theme); }));
+  document.querySelectorAll('[data-wp]').forEach(btn => btn.addEventListener('click', () => { document.querySelectorAll('[data-wp]').forEach(b => b.classList.remove('active')); btn.classList.add('active'); stage.classList.remove('wp-aurora', 'wp-sunset', 'wp-ocean'); stage.classList.add('wp-' + btn.dataset.wp); }));
+  document.getElementById('xrayToggle').addEventListener('click', function() { this.classList.toggle('active'); win.classList.toggle('xray-on'); });
+  document.getElementById('islandCompact').addEventListener('click', () => { state.islandMode = state.islandMode === 'expanded' ? 'idle' : 'expanded'; renderIsland(); });
+  document.getElementById('collapseIslandBtn').addEventListener('click', (e) => { e.stopPropagation(); state.islandMode = 'idle'; renderIsland(); });
+  document.getElementById('islandSatellite').addEventListener('click', () => { state.islandMode = 'expanded'; renderIsland(); });
+  document.getElementById('islandScanNow').addEventListener('click', (e) => { e.stopPropagation(); runIncrementalScan(); });
+  document.getElementById('islandJumpGrowth').addEventListener('click', (e) => { e.stopPropagation(); jumpToPath('~/.gradle'); });
+  document.getElementById('islandRunClean').addEventListener('click', (e) => { e.stopPropagation(); executeCleanup(); });
+  document.querySelectorAll('[data-jump]').forEach(el => el.addEventListener('click', (e) => { e.stopPropagation(); jumpToPath(el.dataset.jump); }));
+  document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => switchPage(btn.dataset.page)));
+  document.getElementById('patrolCardBtn').addEventListener('click', () => switchPage('agent'));
+  // Smooth in-place DisclosureGroup toggle (NO full innerHTML wipe so CSS Grid animation plays!)
+  treeBody.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-toggle]');
+    if (t) {
+      e.stopPropagation();
+      const path = t.dataset.toggle;
+      const n = findNode(path);
+      if (n) {
+        n.expanded = !n.expanded;
+        t.classList.toggle('open', n.expanded);
+        const wrap = treeBody.querySelector(`[data-children-of="${CSS.escape(path)}"]`);
+        if (wrap) wrap.classList.toggle('open', n.expanded);
+      }
+      return;
+    }
+    const r = e.target.closest('.tree-row');
+    if (r) {
+      const p = r.dataset.path;
+      state.selectedPath = state.selectedPath === p ? null : p;
+      state.aiExpanded = false;
+      treeBody.querySelectorAll('.tree-row').forEach(el => el.classList.toggle('selected', el.dataset.path === state.selectedPath));
+      renderInspector();
+      requestAnimationFrame(() => syncSegmentedSlider('dockSegmented', 'dockSegSlider'));
+    }
+  });
+  document.getElementById('closeInspectorBtn').addEventListener('click', () => {
+    state.selectedPath = null;
+    treeBody.querySelectorAll('.tree-row').forEach(el => el.classList.remove('selected'));
+    renderInspector();
+    requestAnimationFrame(() => syncSegmentedSlider('dockSegmented', 'dockSegSlider'));
+  });
+  document.getElementById('searchInput').addEventListener('input', (e) => { state.query = e.target.value; renderTree(); });
+  document.getElementById('btnChangesOnly').addEventListener('click', function() {
+    state.changesOnly = !state.changesOnly;
+    this.classList.toggle('on', state.changesOnly);
+    this.setAttribute('aria-checked', String(state.changesOnly));
+    renderTree();
+  });
+  document.getElementById('btnCleanableOnly').addEventListener('click', function() {
+    state.cleanableOnly = !state.cleanableOnly;
+    this.classList.toggle('on', state.cleanableOnly);
+    this.setAttribute('aria-checked', String(state.cleanableOnly));
+    renderTree();
+  });
+  document.querySelectorAll('#dockSegmented [data-period]').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('#dockSegmented [data-period]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    syncSegmentedSlider('dockSegmented', 'dockSegSlider');
+    state.period = btn.dataset.period;
+    renderTree();
+    renderInspector();
+  }));
+
+  // Interactive Setting Toggles on Agent Sub-Page
+  document.querySelectorAll('[data-setting-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const next = !btn.classList.contains('on');
+      btn.classList.toggle('on', next);
+      btn.setAttribute('aria-checked', String(next));
+    });
+  });
+
+  // Smooth Accordion Toggle for Git Repo Cards
+  document.querySelectorAll('[data-repo-toggle]').forEach(row => {
+    row.addEventListener('click', () => {
+      const id = row.dataset.repoToggle;
+      const acc = document.getElementById('acc-' + id);
+      const chev = document.getElementById('chev-' + id);
+      if (acc) acc.classList.toggle('open');
+      if (chev) chev.classList.toggle('open');
+    });
+  });
+
+  window.addEventListener('resize', () => {
+    syncNavSlider();
+    syncSegmentedSlider('dockSegmented', 'dockSegSlider');
+    syncSegmentedSlider('cleanModeSeg', 'cleanModeSlider');
+  });
+
+  // Menu Bar Status Icon & Close-to-Background-Resident Demo
+  const mbBtn = document.getElementById('mbStatusBtn');
+  const mbPopover = document.getElementById('mbPopover');
+  const residentBanner = document.getElementById('residentBanner');
+  let windowClosed = false;
+  function setMenuBarOpen(open) {
+    mbPopover.classList.toggle('open', open);
+    mbBtn.classList.toggle('open', open);
+    document.getElementById('toggleMenuBarHubBtn').classList.toggle('active', open);
+  }
+  function setWindowClosed(closed) {
+    windowClosed = closed;
+    win.classList.toggle('window-closed', closed);
+    residentBanner.classList.toggle('visible', closed);
+    document.getElementById('toggleCloseWinBtn').textContent = closed ? '重新打开主窗口' : '模拟点红灯关闭窗口';
+    document.getElementById('toggleCloseWinBtn').classList.toggle('active', closed);
+  }
+  mbBtn.addEventListener('click', () => setMenuBarOpen(!mbPopover.classList.contains('open')));
+  document.getElementById('toggleMenuBarHubBtn').addEventListener('click', () => setMenuBarOpen(!mbPopover.classList.contains('open')));
+  document.getElementById('redCloseBtn').addEventListener('click', () => setWindowClosed(true));
+  document.getElementById('toggleCloseWinBtn').addEventListener('click', () => setWindowClosed(!windowClosed));
+  document.getElementById('reopenWindowBtn').addEventListener('click', () => { setWindowClosed(false); setMenuBarOpen(false); });
+  document.getElementById('openMbFromBannerBtn').addEventListener('click', () => setMenuBarOpen(true));
+  document.getElementById('mbOpenMainBtn').addEventListener('click', () => { setWindowClosed(false); setMenuBarOpen(false); });
+  document.getElementById('mbHideMainBtn').addEventListener('click', () => { setWindowClosed(true); setMenuBarOpen(false); });
+  document.getElementById('mbScanBtn').addEventListener('click', () => { setMenuBarOpen(false); runIncrementalScan(); });
+  document.getElementById('mbCleanBtn').addEventListener('click', () => { setMenuBarOpen(false); executeCleanup(); });
+  document.getElementById('triggerScanBtn').addEventListener('click', runIncrementalScan);
+  document.getElementById('gitRefreshBtn').addEventListener('click', () => simulateAction('正在用 --no-optional-locks 刷新 Git 盘点…'));
+  document.getElementById('runCleanupPageBtn').addEventListener('click', executeCleanup);
+
+  renderAll();
+  window.addEventListener('load', () => {
+    syncNavSlider();
+    syncSegmentedSlider('dockSegmented', 'dockSegSlider');
+  });
+})();
+</script>
+</body>
+</html>

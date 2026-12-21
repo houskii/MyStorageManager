@@ -3,11 +3,11 @@ import SwiftUI
 
 private extension View {
     func gitCard(highlight: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12)
+        let shape = RoundedRectangle(cornerRadius: SpatialMetrics.cardRadius, style: .continuous)
         return clipShape(shape)
-            .background(WorkspaceStyle.accent.opacity(highlight ? 0.075 : 0), in: shape)
-            .background(WorkspaceStyle.paper, in: shape)
-            .overlay(shape.stroke(highlight ? WorkspaceStyle.accent.opacity(0.4) : Color.primary.opacity(0.10)))
+            .background(WorkspaceStyle.accent.opacity(highlight ? 0.08 : 0), in: shape)
+            .glassSurface(cornerRadius: SpatialMetrics.cardRadius, material: .regularMaterial)
+            .overlay(shape.strokeBorder(highlight ? WorkspaceStyle.accent.opacity(0.55) : Color.clear, lineWidth: 1))
     }
 }
 
@@ -118,7 +118,7 @@ struct GitView: View {
                 }
             }
         }
-        .background(WorkspaceStyle.canvas)
+        .background(.clear)
         .tint(WorkspaceStyle.accent)
         .onChange(of: sortKey) { _, key in
             descending = key != .name
@@ -363,15 +363,19 @@ struct GitView: View {
                         cloneRows(clone)
                     }
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(SpatialMetrics.spring, value: isOpen)
         .gitCard(highlight: isFocused(item))
     }
 
     private func repoHeader(_ item: RepoGroup, isOpen: Bool) -> some View {
         let stats = item.stats
         return Button {
-            if isOpen { open.remove(item.id) } else { open.insert(item.id) }
+            withAnimation(SpatialMetrics.spring) {
+                if isOpen { open.remove(item.id) } else { open.insert(item.id) }
+            }
             model.gitFocus = nil
         } label: {
             HStack(spacing: 12) {

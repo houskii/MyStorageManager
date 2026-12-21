@@ -12,6 +12,9 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @SceneStorage("settingsTab") private var tab = SettingsTab.general
     @AppStorage("showLocalAnalysisBanner") private var showLocalAnalysisBanner = true
+    @AppStorage("showMenuBarFreeSpace") private var showMenuBarFreeSpace = true
+    @State private var launchAtLogin = LaunchAtLoginManager.isEnabled
+    @State private var loginError: String?
     @State private var skippedPrivacyPaths: [String] = []
 
     var body: some View {
@@ -52,8 +55,25 @@ struct SettingsView: View {
     }
 
     private var general: some View {
-        ScrollViewReader { proxy in
+        @Bindable var model = model
+        return ScrollViewReader { proxy in
             Form {
+                Section("状态栏监控与后台服务") {
+                    Toggle("关闭主窗口后在状态栏后台驻留", isOn: $model.keepRunningInMenuBar)
+                    Toggle("状态栏显示可用空间数字", isOn: $showMenuBarFreeSpace)
+                    Toggle("登录 macOS 时自动启动", isOn: Binding(
+                        get: { launchAtLogin },
+                        set: { enabled in
+                            loginError = LaunchAtLoginManager.setEnabled(enabled)
+                            launchAtLogin = LaunchAtLoginManager.isEnabled
+                        }
+                    ))
+                    if let loginError {
+                        Text("无法更新登录项：\(loginError)").font(.callout).foregroundStyle(.orange)
+                    }
+                    Text("开启驻留后，点击窗口红色关闭按钮不会退出应用，顶部状态栏会持续监控磁盘可用空间并按计划执行「\(model.config.patrol.scheduleLabel)」。如需彻底退出，请在状态栏菜单点击「完全退出」或按 ⌘Q。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Section("快照与缓存") {
                     SnapshotStorageView(detailed: false)
                 }

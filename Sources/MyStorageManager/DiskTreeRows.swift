@@ -118,11 +118,17 @@ struct DiskRowContent: View, Equatable {
             }.frame(height: 40).contentShape(Rectangle()).onTapGesture { activate(false) }
         }
         .font(.system(size: layout.compact ? 12 : 13)).monospacedDigit()
-        .padding(.horizontal, 16)
-        .background(selected ? DiskStyle.accent.opacity(0.115) : hovering ? Color.blue.opacity(0.06) :
-                        line.trail.isEmpty ? Color.secondary.opacity(0.035) : Color.clear)
-        .overlay(alignment: .leading) { if selected { Rectangle().fill(DiskStyle.accent).frame(width: 3) } }
-        .overlay(alignment: .bottom) { Rectangle().fill(DiskStyle.stroke).frame(height: 0.5).padding(.horizontal, 14) }
+        .padding(.horizontal, 12)
+        .background(
+            selected ? DiskStyle.accent.opacity(0.14) : hovering ? Color.primary.opacity(0.045) :
+                line.trail.isEmpty ? Color.primary.opacity(0.02) : Color.clear,
+            in: RoundedRectangle(cornerRadius: SpatialMetrics.itemRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: SpatialMetrics.itemRadius, style: .continuous)
+                .strokeBorder(selected ? DiskStyle.accent.opacity(0.32) : Color.clear, lineWidth: 0.5)
+        )
+        .padding(.horizontal, 6)
         .onHover { hovering = $0 }
     }
 
@@ -144,8 +150,12 @@ struct DiskRowContent: View, Equatable {
             }.frame(width: CGFloat(depth) * layout.indent + 15)
                 .overlay(alignment: .trailing) {
                     if line.branch {
-                        Image(systemName: line.open ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .medium)).frame(width: 15)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(line.open ? .primary : .secondary)
+                            .rotationEffect(.degrees(line.open ? 90 : 0))
+                            .animation(SpatialMetrics.snappySpring, value: line.open)
+                            .frame(width: 15)
                     }
                 }
             Image(systemName: row.isDirectory ? "folder.fill" : "doc.fill")
