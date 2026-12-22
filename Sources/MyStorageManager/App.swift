@@ -226,7 +226,7 @@ struct RootView: View {
                 EmptyState(symbol: "exclamationmark.triangle", title: "无法打开本地数据库", message: error)
                     .glassSurface(cornerRadius: SpatialMetrics.panelRadius, material: .thinMaterial)
             } else {
-                ZStack(alignment: .top) {
+                ZStack(alignment: .bottom) {
                     // 内容主画布（L1）：保持目录树滚动位置和展开状态，切页零缩放掉帧，响应瞬间跟手。
                     ZStack {
                         DiskView()
@@ -245,9 +245,10 @@ struct RootView: View {
                     .animation(.easeOut(duration: 0.14), value: model.page)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    // 顶部中置悬浮「存储灵动岛」（L3）：零布局位移承接扫描、AI、清理进度与双活待清理卫星徽标。
+                    // 底部中置按需浮现的状态胶囊（L3）：不遮挡顶部标题栏与筛选条，承接扫描、AI、清理与提示信息。
                     StorageDynamicIsland()
-                        .padding(.top, 11)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 16)
                         .zIndex(40)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: SpatialMetrics.panelRadius, style: .continuous))
