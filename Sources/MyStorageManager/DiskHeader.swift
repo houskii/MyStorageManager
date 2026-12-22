@@ -32,7 +32,7 @@ struct DiskHeader: View {
                         }
                     }
                     HStack(spacing: 6) {
-                        Text("实时可用 \(Format.bytes(model.volume.free))")
+                        Text("可用 \(Format.bytes(model.volume.free))")
                             .fontWeight(.semibold)
                             .foregroundStyle(usedRatio > 0.90 ? Color.orange : WorkspaceStyle.accent)
                         Text("/ \(Format.bytes(model.volume.total))")
@@ -47,16 +47,64 @@ struct DiskHeader: View {
                 }
             }
 
-            Spacer(minLength: 16)
+            Spacer(minLength: 12)
+
+            if !model.degradedNotices.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(model.degradedNotices) { notice in
+                        DegradedNoticePill(notice: notice)
+                    }
+                }
+            }
 
             HStack(spacing: 8) {
-                Button {
-                    model.scan(path: tree?.root)
-                } label: {
-                    Label(model.isScanning ? "扫描中…" : "智能扫描", systemImage: "arrow.triangle.2.circlepath")
+                if model.isScanning {
+                    Button {
+                        model.cancelScan()
+                    } label: {
+                        Label(
+                            model.isCancellingScan ? "正在停止…" : (model.scanIsCalibration ? "暂停校准" : "取消扫描"),
+                            systemImage: "stop.circle"
+                        )
+                    }
+                    .buttonStyle(GlassButtonStyle(tone: .destructive, compact: true))
+                    .disabled(model.isCancellingScan)
+                } else {
+                    let needsCalibration = model.pendingCalibrationReason != nil
+                    HStack(spacing: 2) {
+                        Button {
+                            model.scan(path: tree?.root)
+                        } label: {
+                            Label(
+                                needsCalibration ? "开始校准" : "增量刷新",
+                                systemImage: needsCalibration ? "wrench.and.screwdriver" : "arrow.triangle.2.circlepath"
+                            )
+                        }
+                        .buttonStyle(GlassButtonStyle(tone: needsCalibration ? .amber : .subtle, compact: true))
+                        .disabled(model.isCleaning || model.deletingSnapshots)
+                        .help(needsCalibration ? "按顶层目录分批校准缓存，支持随时暂停续跑" : "只重读上次扫描以来变动过的目录")
+
+                        Menu {
+                            Button("增量刷新（仅变动目录）") {
+                                model.scan(path: tree?.root, full: false)
+                            }
+                            Button("全量重扫（重建整盘缓存，耗时较长）") {
+                                model.scan(path: tree?.root, full: true)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 28)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .disabled(model.isCleaning || model.deletingSnapshots)
+                        .help("选择扫描方式")
+                    }
                 }
-                .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
-                .disabled(model.isScanning || model.isCleaning || model.deletingSnapshots)
 
                 Button {
                     if model.config.enabledRuleCount == 0 && model.manualCleanupQueue.isEmpty {

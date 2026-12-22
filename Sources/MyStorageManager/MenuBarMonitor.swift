@@ -123,7 +123,7 @@ struct MenuBarHubView: View {
                     .font(.system(size: 15.5, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(usedRatio > 0.90 ? Color.orange : Color.cyan)
-                Text("实时可用 / \(Format.bytes(model.volume.total))")
+                Text("可用 / \(Format.bytes(model.volume.total))")
                     .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -155,6 +155,13 @@ struct MenuBarHubView: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                    if model.isScanning {
+                        Button(model.isCancellingScan ? "停止中" : (model.scanIsCalibration ? "暂停" : "取消")) {
+                            model.cancelScan()
+                        }
+                        .buttonStyle(GlassButtonStyle(tone: .destructive, compact: true))
+                        .disabled(model.isCancellingScan)
+                    }
                 }
                 if let current = model.scanProgress?.current, model.isScanning {
                     Text(PathUtil.display(current))
@@ -169,6 +176,36 @@ struct MenuBarHubView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .strokeBorder(WorkspaceStyle.accent.opacity(0.32), lineWidth: 0.6)
+            )
+        } else if let banner = model.activeBanners.first {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(banner.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(2)
+                    if let detail = banner.detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 4)
+                if let actionTitle = banner.actionTitle, let action = banner.action {
+                    Button(actionTitle) {
+                        model.perform(action)
+                    }
+                    .buttonStyle(GlassButtonStyle(tone: .amber, compact: true))
+                    .disabled(busy)
+                }
+            }
+            .padding(10)
+            .background(Color.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.6)
             )
         } else if let result = model.completedCleanup {
             HStack(spacing: 8) {
@@ -356,9 +393,13 @@ struct MenuBarHubView: View {
             Button {
                 model.scan()
             } label: {
-                Label("增量扫描", systemImage: "bolt.fill")
+                let needsCalibration = model.pendingCalibrationReason != nil
+                Label(
+                    needsCalibration ? "开始校准" : "增量刷新",
+                    systemImage: needsCalibration ? "wrench.and.screwdriver" : "bolt.fill"
+                )
             }
-            .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
+            .buttonStyle(GlassButtonStyle(tone: model.pendingCalibrationReason != nil ? .amber : .subtle, compact: true))
             .disabled(busy)
 
             Button {

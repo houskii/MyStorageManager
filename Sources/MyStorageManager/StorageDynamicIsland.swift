@@ -1,11 +1,11 @@
 import MSMCore
 import SwiftUI
 
-/// 窗内按需浮现的底部悬浮状态胶囊：
-/// - 平时完全隐身（0 占位），仅在扫描、AI 分析、安全清理、结果/错误提示或存在待清理队列时从底部轻盈浮现；
-/// - 锚定在工作区底部居中，绝不遮挡顶部标题栏与筛选条；
-/// - 强制内部 `.colorScheme(.dark)` 以确保浅色系统外观下进度菊花与文字同样清晰锐利；
-/// - 长文本错误自动在胶囊内多行换行，绝不溢出边界。
+/// 窗内按需浮现的底部悬浮状态胶囊（仅承接进行中的长任务与 L4 瞬态提示，不承接 L2 持久错误）：
+/// - 平时完全隐身（0 占位），锚定在工作区底部居中，绝不遮挡顶部标题栏与筛选条；
+/// - 扫描进行中提供阶段、进度、已耗时及「暂停/取消」按钮；
+/// - 强制内部 `.colorScheme(.dark)`，保证浅色系统主题下进度菊花与文案同样清晰锐利；
+/// - `.frame(maxWidth: 540)` 位于背景外侧：短文案紧贴包裹，长文本自动多行换行，绝不溢出边界。
 struct StorageDynamicIsland: View {
     @Environment(AppModel.self) private var model
 
@@ -17,7 +17,7 @@ struct StorageDynamicIsland: View {
         if model.isCleaning { return .cleaning }
         if model.isScanning { return .scanning }
         if !model.aiRunning.isEmpty || model.patrolBusy { return .aiRunning }
-        if model.completedCleanup != nil || model.toast != nil { return .done }
+        if model.completedCleanup != nil || model.transientNotice != nil { return .done }
         if !model.manualCleanupQueue.isEmpty { return .queueOnly }
         return .hidden
     }
@@ -26,9 +26,12 @@ struct StorageDynamicIsland: View {
         !model.manualCleanupQueue.isEmpty && (mode == .scanning || mode == .aiRunning || mode == .cleaning)
     }
 
-    private var isErrorNotice: Bool {
-        guard mode == .done, model.completedCleanup == nil, let toast = model.toast else { return false }
-        return toast.contains("失败") || toast.contains("待校准") || toast.contains("错误") || toast.contains("无法")
+    private var isWarningNotice: Bool {
+        guard mode == .done, model.completedCleanup == nil, let notice = model.transientNotice else { return false }
+        return !notice.isPositive && (
+            notice.title.contains("失败") || notice.title.contains("错误")
+            || notice.title.contains("无法") || notice.title.contains("受保护")
+        )
     }
 
     private var isLongNotice: Bool {
@@ -78,7 +81,19 @@ struct StorageDynamicIsland: View {
                     .fixedSize()
             }
 
-            if mode == .done {
+            if mode == .scanning {
+                Button(model.isCancellingScan ? "停止中" : (model.scanIsCalibration ? "暂停" : "取消")) {
+                    model.cancelScan()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(model.isCancellingScan ? 0.5 : 0.92))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(Color.white.opacity(0.16), in: Capsule())
+                .disabled(model.isCancellingScan)
+                .fixedSize()
+            } else if mode == .done {
                 Button("知道了") {
                     withAnimation(SpatialMetrics.spring) { model.dismissStatus() }
                 }
@@ -108,11 +123,11 @@ struct StorageDynamicIsland: View {
                 .controlSize(.mini)
                 .frame(width: 15, height: 15)
         case .done:
-            if model.completedCleanup != nil {
+            if model.completedCleanup != nil || model.transientNotice?.isPositive == true {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.green)
-            } else if isErrorNotice {
+            } else if isWarningNotice {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.orange)
@@ -129,6 +144,9 @@ struct StorageDynamicIsland: View {
     private var headline: String {
         switch mode {
         case .scanning:
+            if model.isCancellingScan {
+                return model.scanIsCalibration ? "正在保存校准进度并暂停…" : "正在取消扫描…"
+            }
             let target = PathUtil.display(model.scanPath)
             let phase = (model.scanProgress?.phase ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if phase.isEmpty || phase == "扫描" {
@@ -148,7 +166,7 @@ struct StorageDynamicIsland: View {
             if let result = model.completedCleanup {
                 return "清理完成 · 移除 \(Format.bytes(result.run.removedBytes))"
             }
-            return model.toast ?? ""
+            return model.transientNotice?.title ?? ""
         default:
             return ""
         }
@@ -158,9 +176,16 @@ struct StorageDynamicIsland: View {
         switch mode {
         case .scanning:
             guard let p = model.scanProgress else { return nil }
-            if p.steps > 0 { return "\(min(p.step, p.steps))/\(p.steps)" }
-            if p.directories > 0 { return "\(p.directories.formatted()) 目录" }
-            return nil
+            var parts: [String] = []
+            if p.steps > 0 {
+                parts.append("\(min(p.step, p.steps))/\(p.steps)")
+            } else if p.directories > 0 {
+                parts.append("\(p.directories.formatted()) 目录")
+            }
+            if p.elapsed >= 2 {
+                parts.append(Format.duration(p.elapsed))
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         case .aiRunning:
             return model.config.ai.backendTitle
         case .cleaning:
@@ -181,8 +206,9 @@ struct StorageDynamicIsland: View {
     private var rimColor: Color {
         switch mode {
         case .cleaning: return Color.orange.opacity(0.6)
-        case .done where model.completedCleanup != nil: return Color.green.opacity(0.6)
-        case .done where isErrorNotice: return Color.orange.opacity(0.65)
+        case .done where model.completedCleanup != nil || model.transientNotice?.isPositive == true:
+            return Color.green.opacity(0.6)
+        case .done where isWarningNotice: return Color.orange.opacity(0.65)
         default: return Color.white.opacity(0.22)
         }
     }

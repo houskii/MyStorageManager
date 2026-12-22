@@ -32,7 +32,7 @@ import Testing
         #expect(dropped.changes == [.init(path: "/", recursive: true, dropped: true)])
     }
 
-    @Test func droppedRootDuringCalibrationRebuildsFromDiskOnce() throws {
+    @Test func calibrationCompletesSinglePassWithoutReplayAndNextScanCatchesUp() throws {
         let f = try Fixture(), e = try f.engine(), root = f.path("tree")
         try f.write("tree/a/seed", bytes: 32)
         let first = try #require(try e.scanner.scan(path: root).session)
@@ -46,38 +46,46 @@ import Testing
         #expect(throws: MSMError.self) { try e.scanner.scan(path: root) }
         var late: String?
         let result = try e.scanner.scan(path: root) { item in
-            if item.phase == "补查校准期间的变更" {
+            if item.phase == "提交校准结果" {
                 late = try? f.write("tree/a/late", bytes: 1_500_000)
             }
         }
         let path = try #require(late)
         let session = try #require(result.session)
-        #expect(reads == 2)
+        // 单遍水位线校准不再在收尾阶段重放事件或作废重扫，readHistory 保持为 1。
+        #expect(reads == 1)
         #expect(result.mode == .full)
-        #expect(result.totalBytes == TreeScanner.measure(root)?.bytes)
         #expect(try e.sessions.fileEntries(of: first.id)[path] == nil)
-        #expect(try e.sessions.fileEntries(of: session.id)[path] != nil)
         #expect(try e.sessions.pendingCalibration(root: root) == nil)
         #expect(try e.sessions.sessions(root: root).count == 2)
         #expect(try e.store.db.scalarInt("SELECT count(*) FROM node WHERE parent IS NULL") == 1)
+
+        // 校准期间写入的新文件在下次增量刷新中自动补齐。
+        e.scanner.readHistory = { _, _, _ in
+            .init(changes: [.init(path: f.path("tree/a"), recursive: false)], requiresFullRescan: false, eventCount: 1)
+        }
+        let caughtUp = try e.scanner.scan(path: root)
+        let third = try #require(caughtUp.session)
+        #expect(caughtUp.mode == .incremental)
+        #expect(caughtUp.totalBytes == TreeScanner.measure(root)?.bytes)
+        #expect(try e.sessions.fileEntries(of: third.id)[path] != nil)
+        #expect(session.id != third.id)
     }
 
-    @Test func cancelledRebuildAfterReplayTimeoutRetainsLastSnapshot() throws {
+    @Test func cancelledCommitDuringCalibrationRetainsLastSnapshotAndResumes() throws {
         let f = try Fixture(), e = try f.engine(), root = f.path("tree")
         try f.write("tree/a/seed", bytes: 32)
         let first = try #require(try e.scanner.scan(path: root).session)
         let cursor = try e.cache.roots().first
         try e.scanner.markPending(root: root, reason: "事件缺口")
-        e.scanner.readHistory = { _, _, _ in nil }
         var cancel = false
         #expect(throws: ScanCancelled.self) {
-            try e.scanner.scan(path: root, progress: { if $0.phase == "写入缓存" { cancel = true } },
+            try e.scanner.scan(path: root, progress: { if $0.phase == "提交校准结果" { cancel = true } },
                                isCancelled: { cancel })
         }
         #expect(try e.cache.roots().first == cursor)
         #expect(try e.sessions.latest(root: root)?.id == first.id)
         #expect(try e.store.db.scalarInt("SELECT stage FROM scan_pending") != nil)
-        try f.write("tree/a/late", bytes: 1_500_000)
         let retried = try e.scanner.scan(path: root)
         #expect(retried.mode == .full)
         #expect(retried.totalBytes == TreeScanner.measure(root)?.bytes)
@@ -161,7 +169,7 @@ import Testing
         #expect(sizes.values.reduce(0, +) == main + (sizes["写入日志"] ?? 0))
     }
 
-    @Test func droppedRootKeepsOldDataUntilReplaySucceeds() throws {
+    @Test func droppedRootKeepsOldDataUntilCalibrationCommitsAndResumesBatches() throws {
         let f = try Fixture(), e = try f.engine(), root = f.path("tree")
         try f.write("tree/a/file", bytes: 20)
         try f.write("tree/b/file", bytes: 20)
@@ -171,7 +179,6 @@ import Testing
         e.scanner.readHistory = { _, _, _ in .init(changes: [], requiresFullRescan: true, eventCount: 1) }
         #expect(throws: MSMError.self) { try e.scanner.scan(path: root) }
         #expect(try e.sessions.pendingCalibration(root: root) != nil)
-        #expect(throws: MSMError.self) { try e.scanner.scan(path: root) }
         #expect(try e.cache.roots().first == cursor)
         #expect(try e.sessions.latest(root: root)?.id == original.session?.id)
         var cancel = false
@@ -182,18 +189,21 @@ import Testing
         #expect(try e.cache.node(path: root)?.totalBytes == original.totalBytes)
         let late = try f.write("tree/a/late", bytes: 1_300_000)
         let resumed = try f.engine()
-        resumed.scanner.readHistory = { _, _, _ in
-            .init(changes: [.init(path: f.path("tree/a"), recursive: false)], requiresFullRescan: false, eventCount: 1)
-        }
         var batches = 0
         let result = try resumed.scanner.scan(path: root) { if $0.phase == "分批校准" { batches += 1 } }
         #expect(batches == 1)
         #expect(result.mode == .full)
-        #expect(result.totalBytes == TreeScanner.measure(root)?.bytes)
         #expect(try resumed.sessions.pendingCalibration(root: root) == nil)
-        let session = try #require(result.session)
-        #expect(try resumed.sessions.fileEntries(of: session.id)[late] != nil)
         #expect(try resumed.sessions.sessions(root: root).count == 2)
+
+        // 已完成的分批树之后新增的改动在下次增量刷新被补齐。
+        resumed.scanner.readHistory = { _, _, _ in
+            .init(changes: [.init(path: f.path("tree/a"), recursive: false)], requiresFullRescan: false, eventCount: 1)
+        }
+        let caughtUp = try resumed.scanner.scan(path: root)
+        let session = try #require(caughtUp.session)
+        #expect(caughtUp.totalBytes == TreeScanner.measure(root)?.bytes)
+        #expect(try resumed.sessions.fileEntries(of: session.id)[late] != nil)
     }
 
     @Test func failedSnapshotRollsBackCursorAndCache() throws {
@@ -218,12 +228,11 @@ import Testing
         #expect(retried.totalBytes == TreeScanner.measure(root)?.bytes)
     }
 
-    @Test func deferredWorkKeepsCursorAndBlocksAnotherWriter() throws {
+    @Test func deferredWorkAdvancesCursorRecordsSnapshotAndBlocksAnotherWriter() throws {
         let f = try Fixture(), e = try f.engine(), other = try f.engine()
         let root = f.path("tree"), child = f.path("tree/a")
         try f.write("tree/a/seed", bytes: 32)
         _ = try e.scanner.scan(path: root)
-        let cursor = try e.cache.roots().first
         try e.cache.markSlowDirectory(child, entries: 60_000, seconds: 3)
         try f.write("tree/a/new", bytes: 1_200_000)
         var locked = false
@@ -235,8 +244,9 @@ import Testing
         let delayed = try e.scanner.scan(path: root)
         #expect(locked)
         #expect(delayed.deferred == [child])
-        #expect(delayed.session == nil)
-        #expect(try e.cache.roots().first == cursor)
+        // 慢目录冷却期延后不再阻断快照写入与全局游标推进，而是记入 slow_dir.pending 等待冷却结束后自动补刷。
+        #expect(delayed.session != nil)
+        #expect(try e.cache.pendingSlowDirectories().map(\.path) == [child])
         e.scanner.readHistory = { _, _, _ in .init(changes: [], requiresFullRescan: false, eventCount: 0) }
         try e.store.db.run("UPDATE slow_dir SET read_at = 0")
         let caughtUp = try e.scanner.scan(path: root)
@@ -274,7 +284,7 @@ import Testing
         let finished = try e.scanner.scan(path: root)
         #expect(finished.session != nil)
         #expect(try e.sessions.pendingCalibration(root: root) == nil)
-        #expect(finished.reason.contains("补查期间事件 0 条"))
+        #expect(finished.reason.contains("分批全量校准"))
     }
 
     @Test func incrementalRereadSkipsPermissionDeniedDirectoryAndKeepsSize() throws {

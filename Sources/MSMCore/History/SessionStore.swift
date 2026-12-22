@@ -62,8 +62,7 @@ public final class SessionStore: @unchecked Sendable {
     ) throws -> ScanSession {
         let volume = VolumeInfo.of(root)
         return try db.scanWrite {
-            guard try pendingCalibration(root: root) == nil,
-                  try !cache.pendingSlowDirectories().contains(where: { PathUtil.isSameOrAncestor(root, of: $0.path) })
+            guard try pendingCalibration(root: root) == nil
             else { throw MSMError("仍有待校准目录，保留上次有效快照") }
             guard let rootNode = try cache.node(id: nodeID) else { throw MSMError("缓存中找不到 \(root)") }
             let finished = Date()

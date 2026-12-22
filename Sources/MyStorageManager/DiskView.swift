@@ -514,6 +514,7 @@ struct DiskView: View {
                     },
                     reset: resetFilters
                 )
+                NoticeBannerStrip(notices: model.activeBanners)
                 if model.roots.isEmpty {
                     EmptyState(symbol: "internaldrive", title: "还没有扫描快照", message: "扫描后可在目录树中查看占用和变化。",
                                action: model.isScanning ? nil : ("智能扫描", { model.scan() }))

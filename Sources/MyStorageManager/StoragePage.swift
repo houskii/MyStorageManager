@@ -23,6 +23,9 @@ struct StoragePage: View {
                     VStack(spacing: 16) {
                         WorkspaceCard("快照与缓存") { SnapshotStorageView(detailed: true) }
                         WorkspaceCard("扫描状态") { status }
+                        if !model.noticeHistory.isEmpty {
+                            WorkspaceCard("最近事件与错误记录") { noticeHistoryList }
+                        }
                     }
                     VStack(spacing: 16) {
                         WorkspaceCard("收录范围") {
@@ -95,7 +98,9 @@ struct StoragePage: View {
             if let ratio = last.directoryCoverage {
                 Text("已知目录覆盖率 " + ratio.formatted(.percent.precision(.fractionLength(1))))
             }
-            if !last.deferred.isEmpty { Text("延后 \(last.deferred.count) 个目录，未生成新快照").foregroundStyle(.orange) }
+            if !last.deferred.isEmpty {
+                Text("本次有 \(last.deferred.count) 个超大目录在冷却期内沿用缓存，快照已正常更新").foregroundStyle(.orange)
+            }
         } else if let latest = model.latestSession {
             Text("最近更新 · " + Format.dateTime(latest.finishedAt))
             if let note = latest.note { Text(note).foregroundStyle(.secondary) }
@@ -108,9 +113,52 @@ struct StoragePage: View {
             Spacer()
             Button("配置") { model.navigate(page: .patrol) }
                 .buttonStyle(GlassButtonStyle(tone: .subtle, compact: true))
-            Button(pending == nil ? "智能扫描" : "继续校准") { model.scan() }
-                .disabled(busy)
-                .buttonStyle(GlassButtonStyle(tone: .accent, compact: true))
+            if model.isScanning {
+                Button(model.isCancellingScan ? "停止中…" : "暂停/取消") { model.cancelScan() }
+                    .disabled(model.isCancellingScan)
+                    .buttonStyle(GlassButtonStyle(tone: .destructive, compact: true))
+            } else {
+                Button(pending == nil ? "增量刷新" : "继续校准") { model.scan() }
+                    .disabled(busy)
+                    .buttonStyle(GlassButtonStyle(tone: pending == nil ? .accent : .amber, compact: true))
+            }
+        }
+    }
+
+    private var noticeHistoryList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(model.noticeHistory.prefix(10)) { item in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: item.severity == .actionable || item.severity == .blocking
+                          ? "exclamationmark.triangle.fill"
+                          : (item.isPositive ? "checkmark.circle.fill" : "info.circle.fill"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(
+                            item.severity == .actionable || item.severity == .blocking ? Color.orange
+                            : (item.isPositive ? Color.green : Color.cyan)
+                        )
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(item.title)
+                                .font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            Text(Format.relative(item.timestamp))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let detail = item.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                if item.id != model.noticeHistory.prefix(10).last?.id {
+                    Divider()
+                }
+            }
         }
     }
 }

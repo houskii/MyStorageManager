@@ -41,6 +41,19 @@ public struct VolumeInfo: Codable, Sendable, Hashable {
     public var used: Int64 { total - free }
 
     public static func of(_ path: String) -> VolumeInfo {
+        let url = URL(fileURLWithPath: path)
+        if let values = try? url.resourceValues(forKeys: [
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+        ]) {
+            let total = values.volumeTotalCapacity.map(Int64.init)
+            let free = values.volumeAvailableCapacityForImportantUsage
+                ?? values.volumeAvailableCapacity.map(Int64.init)
+            if let total, let free, total > 0 {
+                return VolumeInfo(total: total, free: max(0, min(total, free)))
+            }
+        }
         var info = statfs()
         guard statfs(path, &info) == 0 else { return VolumeInfo(total: 0, free: 0) }
         let block = Int64(info.f_bsize)
@@ -160,7 +173,7 @@ public final class ScanService: @unchecked Sendable {
                 outcome.directoryCoverage = max(0, 1 - Double(missing + outcome.deferred.count) / Double(max(1, node.totalDirs + 1)))
                 if missing > 0 { outcome.reason += "，未展开 \(missing) 个目录" }
                 if isCancelled?() == true { throw ScanCancelled() }
-                if recordSession && outcome.deferred.isEmpty {
+                if recordSession {
                     progress?(ScanProgress(directories: outcome.directoriesRead, phase: "生成快照"))
                     var coverage = options
                     coverage.fullIndexPaths = options.fullIndexPaths.filter {
@@ -441,7 +454,7 @@ public final class ScanService: @unchecked Sendable {
             freshlyScanned.formUnion(added.newSubtrees)
         }
 
-        if updateCursor && deferred.isEmpty {
+        if updateCursor {
             try cache.updateRootCursor(path: root.path, uuid: uuid, eventID: nextEventID, full: false)
         }
         let node = try cache.node(id: nodeID)

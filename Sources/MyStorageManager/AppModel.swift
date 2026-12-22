@@ -3,6 +3,7 @@ import IOKit.ps
 import Foundation
 import MSMCore
 import Observation
+import os
 
 enum Page: String, CaseIterable, Identifiable {
     case disk, diff, git, history, profiles, cleanup, custom, watch, cli, storage, agent, patrol, settings
@@ -111,9 +112,15 @@ final class AppModel {
     var roots: [ScanRoot] = []
 
     var isScanning = false
+    var isCancellingScan = false
     var scanPath = ""
     var scanProgress: ScanProgress?
     var lastOutcome: ScanOutcome?
+    /// 当前主扫描根是否处于待校准状态（从数据库 `scan_pending` 同步，主工作台与状态栏均实时感知）。
+    var pendingCalibrationReason: String?
+    /// 当前扫描是否为分批校准，用于区分取消后的提示文案与状态展示。
+    var scanIsCalibration = false
+    @ObservationIgnored private let scanCancelLock = OSAllocatedUnfairLock(initialState: false)
 
     var report: ScanReport?
     var reportError: String?
@@ -198,7 +205,23 @@ final class AppModel {
     var cleanupQueue: [(plan: CleanupPlan, mode: DeletionMode)] = []
     var cleanupResult: CleanupResult?
 
-    var toast: String?
+    var toast: String? {
+        didSet {
+            if let text = toast, !text.isEmpty {
+                let isErr = text.contains("失败") || text.contains("错误") || text.contains("无法")
+                let isPos = text.contains("完成") || text.contains("已保存") || text.contains("已复制") || text.contains("已加入") || text.contains("已锁定") || text.contains("已解除")
+                postTransient(text, isPositive: isPos && !isErr, autoDismiss: !isErr)
+            } else if transientNotice?.id.hasPrefix("legacy-toast:") == true {
+                transientNotice = nil
+            }
+        }
+    }
+    /// 统一 4 级通知体系：L2 需恢复横幅、L3 降级微标、L4 瞬态底部胶囊与最近事件历史。
+    var activeBanners: [AppNotice] = []
+    var degradedNotices: [AppNotice] = []
+    var transientNotice: AppNotice?
+    var noticeHistory: [AppNotice] = []
+    @ObservationIgnored private var transientDismissTask: Task<Void, Never>?
     var hasFullDiskAccess = Permissions.hasFullDiskAccess
 
     /// 关闭主窗口后是否在顶部状态栏后台驻留（默认开启，保障凌晨 03:00 定时巡检与实时监控）。
@@ -464,6 +487,9 @@ final class AppModel {
         roots = (try? reader?.roots()) ?? []
         sessions = (try? readerSessions?.sessions(limit: -1)) ?? []
         runs = (try? readerCleanups?.runs(limit: 200)) ?? []
+        let activeRoot = primaryRoot ?? config.scanRoots.first ?? "/"
+        pendingCalibrationReason = try? readerSessions?.pendingCalibration(root: activeRoot)
+        syncCalibrationBanner(root: activeRoot)
         aiResults = Dictionary(engine.ai.store.all().map { ($0.path, $0) }, uniquingKeysWith: { a, b in
             a.analyzedAt >= b.analyzedAt ? a : b
         })
@@ -557,7 +583,18 @@ final class AppModel {
         latestSession = latest
         var candidates: [BaselineChoice: ScanSession] = [:]
         if let latest {
-            candidates[.previous] = rootSessions.first { $0.finishedAt < latest.finishedAt }
+            // 若最新快照只是单次手动/规则清理生成的缓存回写快照（dirs_read == 0），
+            // 「较上次」跳过中间清理快照，直接锚定到清理前上一次真实扫描，避免删一个目录把原本的整盘增长对比顶掉。
+            let isCleanupOnly: (ScanSession) -> Bool = { s in
+                s.directoriesRead == 0 && (s.note?.contains("清理后快照") == true)
+            }
+            let realScans = rootSessions.filter { !isCleanupOnly($0) }
+            if isCleanupOnly(latest), let baseReal = realScans.first(where: { $0.finishedAt < latest.finishedAt }),
+               let previousReal = realScans.first(where: { $0.finishedAt < baseReal.finishedAt }) {
+                candidates[.previous] = previousReal
+            } else {
+                candidates[.previous] = rootSessions.first { $0.finishedAt < latest.finishedAt }
+            }
             let calendar = Calendar.current
             for option in BaselineChoice.allCases {
                 guard let days = option.days,
@@ -699,14 +736,28 @@ final class AppModel {
 
     // MARK: - 扫描
 
+    func cancelScan() {
+        guard isScanning, !isCancellingScan else { return }
+        isCancellingScan = true
+        scanCancelLock.withLock { $0 = true }
+    }
+
     func scan(path: String? = nil, full: Bool = false, scheduled: Bool = false) {
         guard let engine, !isScanning, !isCleaning, !deletingSnapshots else { return }
         let target = PathUtil.normalize(path ?? config.scanRoots.first ?? primaryRoot ?? "/")
+        let startingCalibration = !full && ((try? readerSessions?.pendingCalibration(root: target)) != nil)
+        scanCancelLock.withLock { $0 = false }
         isScanning = true
+        isCancellingScan = false
+        scanIsCalibration = startingCalibration
         cleanupResult = nil
-        toast = nil
+        transientNotice = nil
+        dismissBanner(id: "scan-error:\(target)")
         scanPath = target
-        scanProgress = ScanProgress(phase: "准备")
+        scanProgress = ScanProgress(phase: startingCalibration ? "准备分批校准" : (full ? "准备全量扫描" : "准备增量刷新"))
+        let cancelCheck: @Sendable () -> Bool = { [scanCancelLock] in
+            scanCancelLock.withLock { $0 }
+        }
         Task.detached(priority: scheduled ? .utility : .userInitiated) {
             let report: (ScanProgress) -> Void = { progress in
                 Task { @MainActor in self.scanProgress = progress }
@@ -715,13 +766,21 @@ final class AppModel {
                 let hadPending = (try? engine.sessions.pendingCalibration(root: target)) != nil
                 let outcome: ScanOutcome
                 do {
-                    outcome = try engine.scanner.scan(path: target, forceFull: full, scheduled: scheduled, progress: report)
+                    outcome = try engine.scanner.scan(
+                        path: target, forceFull: full, scheduled: scheduled, progress: report, isCancelled: cancelCheck
+                    )
+                } catch let cancelled as ScanCancelled {
+                    throw cancelled
                 } catch {
-                    // 用户手动点扫描时若刚触发事件缺口标记，直接无缝转入根目录全量校准，无需报错后再点一次。
+                    // 无论是用户手动扫描还是凌晨电源空闲定时扫描，首次触发事件缺口标记时均自动无缝转入单遍分批校准，
+                    // 避免把未校准状态和报错甩给第二天白天的用户。
                     let nowPending = (try? engine.sessions.pendingCalibration(root: target)) != nil
-                    if !scheduled && !hadPending && nowPending {
-                        report(ScanProgress(phase: "变更记录有缺口，直接全量扫描根目录"))
-                        outcome = try engine.scanner.scan(path: target, forceFull: full, scheduled: false, progress: report)
+                    if !hadPending && nowPending {
+                        await MainActor.run { self.scanIsCalibration = true }
+                        report(ScanProgress(phase: "变更记录有缺口，转入分批校准"))
+                        outcome = try engine.scanner.scan(
+                            path: target, forceFull: full, scheduled: scheduled, progress: report, isCancelled: cancelCheck
+                        )
                     } else {
                         throw error
                     }
@@ -729,10 +788,15 @@ final class AppModel {
                 await MainActor.run {
                     self.lastOutcome = outcome
                     self.isScanning = false
+                    self.isCancellingScan = false
+                    self.scanIsCalibration = false
                     self.scanProgress = nil
-                    self.toast = "\(PathUtil.display(target)) \(outcome.mode == .full ? "全量扫描" : "增量刷新")完成，用时 \(Format.duration(outcome.duration))"
-                    if scheduled { self.toast = nil }
-                    if !outcome.deferred.isEmpty { self.toast = "延后处理部分目录，仍显示上次有效快照" }
+                    self.updateDegradedNotices(from: outcome)
+                    if !scheduled {
+                        let kind = outcome.mode == .full ? "全量校准" : "增量刷新"
+                        let summary = "\(PathUtil.display(target)) \(kind)完成（\(Format.duration(outcome.duration))）"
+                        self.postTransient(summary, isPositive: true, autoDismiss: true)
+                    }
                     let wasEmpty = self.roots.isEmpty
                     if target == (self.primaryRoot ?? target) {
                         self.resetPatrol()
@@ -742,15 +806,155 @@ final class AppModel {
                     if wasEmpty { self.browserPath = self.primaryRoot ?? target }
                     self.evaluateRules()
                 }
+            } catch is ScanCancelled {
+                await MainActor.run {
+                    let wasCalibration = self.scanIsCalibration
+                    self.isScanning = false
+                    self.isCancellingScan = false
+                    self.scanIsCalibration = false
+                    self.scanProgress = nil
+                    self.reloadLocal()
+                    self.postTransient(
+                        wasCalibration ? "已暂停校准，进度已保存，可随时继续" : "已取消本次扫描，保留上次有效快照",
+                        isPositive: false,
+                        autoDismiss: true
+                    )
+                }
             } catch {
                 await MainActor.run {
                     self.isScanning = false
+                    self.isCancellingScan = false
+                    self.scanIsCalibration = false
                     self.scanProgress = nil
+                    self.reloadLocal()
                     self.resetPatrol()
                     self.refreshAdvice()
-                    self.toast = "扫描失败：\(error.localizedDescription)"
+                    let isPending = self.pendingCalibrationReason != nil
+                    if !isPending {
+                        let title = scheduled ? "定时扫描未完成" : "扫描未完成"
+                        self.postBanner(AppNotice(
+                            id: "scan-error:\(target)",
+                            severity: .actionable,
+                            title: title,
+                            detail: error.localizedDescription,
+                            actionTitle: "重试扫描",
+                            action: .retryScan
+                        ))
+                    }
                 }
             }
+        }
+    }
+
+    // MARK: - 统一 4 级通知与恢复动作
+
+    private func syncCalibrationBanner(root: String) {
+        let id = "calibration:\(root)"
+        if let reason = pendingCalibrationReason {
+            let notice = AppNotice(
+                id: id,
+                severity: .actionable,
+                title: "目录缓存需要校准（仍显示最近有效快照）",
+                detail: "\(reason)。校准会按顶层目录分批扫描并保留进度，支持随时暂停续跑。",
+                actionTitle: "开始校准",
+                action: .startCalibration
+            )
+            if let idx = activeBanners.firstIndex(where: { $0.id == id }) {
+                activeBanners[idx] = notice
+            } else {
+                activeBanners.insert(notice, at: 0)
+            }
+        } else {
+            activeBanners.removeAll { $0.id == id }
+        }
+    }
+
+    private func updateDegradedNotices(from outcome: ScanOutcome) {
+        var list: [AppNotice] = []
+        if !outcome.deferred.isEmpty {
+            let preview = outcome.deferred.prefix(3).map(PathUtil.display).joined(separator: "、")
+            let notice = AppNotice(
+                id: "degraded:slow-dirs",
+                severity: .degraded,
+                title: "\(outcome.deferred.count) 个超大目录沿用缓存",
+                detail: "以下目录条目极大，\(config.slowDirRefreshHours) 小时冷却期内暂沿用上次统计（\(preview)），冷却结束后下次增量会自动补刷，不影响当前快照。",
+                actionTitle: "查看扫描详情",
+                action: .openStorage
+            )
+            list.append(notice)
+            recordHistory(notice)
+        }
+        if let missing = outcome.unavailableDirectories, missing > 0, !hasFullDiskAccess {
+            let notice = AppNotice(
+                id: "degraded:denied-dirs",
+                severity: .degraded,
+                title: "\(missing) 个目录因权限未展开",
+                detail: "授予「完全磁盘访问权限」后可完整统计受保护目录的空间占用。",
+                actionTitle: "打开权限设置",
+                action: .openPermissionSettings
+            )
+            list.append(notice)
+            recordHistory(notice)
+        }
+        degradedNotices = list
+    }
+
+    func postBanner(_ notice: AppNotice) {
+        if let idx = activeBanners.firstIndex(where: { $0.id == notice.id }) {
+            activeBanners[idx] = notice
+        } else {
+            activeBanners.append(notice)
+        }
+        recordHistory(notice)
+    }
+
+    func dismissBanner(id: String) {
+        activeBanners.removeAll { $0.id == id }
+    }
+
+    func postTransient(_ message: String, isPositive: Bool = false, autoDismiss: Bool = true) {
+        let notice = AppNotice(
+            id: "legacy-toast:\(UUID().uuidString)",
+            severity: .transient,
+            title: message,
+            isPositive: isPositive
+        )
+        transientNotice = notice
+        recordHistory(notice)
+        transientDismissTask?.cancel()
+        if autoDismiss {
+            let noticeID = notice.id
+            transientDismissTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled, self?.transientNotice?.id == noticeID else { return }
+                self?.transientNotice = nil
+                if self?.toast == message { self?.toast = nil }
+            }
+        }
+    }
+
+    private func recordHistory(_ notice: AppNotice) {
+        if noticeHistory.first?.title == notice.title && noticeHistory.first?.detail == notice.detail {
+            return
+        }
+        noticeHistory.insert(notice, at: 0)
+        if noticeHistory.count > 30 {
+            noticeHistory.removeLast(noticeHistory.count - 30)
+        }
+    }
+
+    func perform(_ action: NoticeAction) {
+        switch action {
+        case .startCalibration, .retryScan:
+            scan()
+        case .openPermissionSettings:
+            openFullDiskAccessSettings()
+        case .openStorage:
+            navigate(page: .storage)
+        case .openProfiles:
+            navigate(page: .profiles)
+        case .openCleanup:
+            openCleanup(scope: primaryRoot ?? "/")
         }
     }
 
@@ -1025,6 +1229,8 @@ final class AppModel {
     /// 完成状态区右侧「知道了」：回到空闲。
     func dismissStatus() {
         cleanupResult = nil
+        transientNotice = nil
+        transientDismissTask?.cancel()
         toast = nil
     }
 

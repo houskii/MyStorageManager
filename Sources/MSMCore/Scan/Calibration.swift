@@ -99,7 +99,8 @@ extension ScanService {
         return stage
     }
 
-    /// 切换根节点、补查锚点之后的变化、清除缺口与写快照均属于同一个外层事务。
+    /// 单遍水位线收尾：切换根节点、将游标推进到开扫前水位 `stage.anchor`、清除缺口与写快照均属于同一个外层事务。
+    /// 校准期间新产生的目录变更其事件号均大于 `stage.anchor`，将由下一次增量刷新自然补齐，绝不回头重扫或作废已完成的暂存树。
     func finishCalibration(_ stage: Stage, root: ScanRoot, uuid: String?, options: ScanOptions,
                            progress: Progress, isCancelled: Cancelled) throws -> ScanOutcome {
         let db = store.db
@@ -108,24 +109,24 @@ extension ScanService {
                                [stage.node, NodeFlags.pendingBatch.rawValue]) == 0 else {
             throw EventGap(root: root.path, reason: "校准未完成或无可靠事件记录")
         }
+        if isCancelled?() == true { throw ScanCancelled() }
+        progress?(ScanProgress(directories: stage.read, phase: "提交校准结果"))
         try db.run("UPDATE node SET name = ? WHERE id = ?", [root.path, stage.node])
         try db.run("UPDATE scan_root SET node = ? WHERE path = ?", [stage.node, root.path])
         try cache.removeSubtree(id: root.node)
-        var anchor = root
-        anchor.node = stage.node
-        anchor.eventID = stage.anchor
-        progress?(ScanProgress(directories: stage.read, phase: "补查校准期间的变更"))
-        var result = try incremental(root: anchor, scope: root.path, nodeID: stage.node, uuid: uuid,
-                                     updateCursor: true, options: options, replay: true,
-                                     progress: progress, isCancelled: isCancelled)
-        guard result.deferred.isEmpty else { throw EventGap(root: root.path, reason: "校准仍有未处理目录") }
-        try db.run("UPDATE scan_root SET full_scan_at = scan_at WHERE path = ?", [root.path])
+        try cache.updateRootCursor(path: root.path, uuid: uuid, eventID: stage.anchor, full: true)
         try db.run("DELETE FROM scan_pending WHERE root = ?", [root.path])
-        if result.mode == .incremental {
-            result.mode = .full
-            result.reason = "事件缺口已分批全量校准，补查期间事件 \(result.eventCount ?? 0) 条"
-        }
-        result.directoriesRead += stage.read
-        return result
+        let node = try cache.node(id: stage.node)
+        return ScanOutcome(
+            path: root.path,
+            mode: .full,
+            reason: "已完成分批全量校准（期间变动将在下次增量刷新自动补齐）",
+            duration: 0,
+            directoriesRead: max(stage.read, (node?.totalDirs ?? 0) + 1),
+            changedDirectories: 0,
+            totalBytes: node?.totalBytes ?? 0,
+            totalFiles: node?.totalFiles ?? 0,
+            session: nil
+        )
     }
 }
